@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.1.29] - 2026-11-30
+### Fixed
+- Consumers installing with npm's `strict-allow-scripts` (e.g. `npm install --strict-allow-scripts=true apple-photos-mcp`, npm 11.20) no longer fail with `ESTRICTALLOWSCRIPTS`: the package now ships no install-time scripts. The contributor-only "this repo uses pnpm" guard moved unchanged from `preinstall` to the start of `prepare`, which npm never runs for registry-tarball installs, so it still blocks npm/yarn in git checkouts. Same fix as sweetrb/apple-notes-mcp#345 (reported by @wsmartf).
+
 ## [2.1.28] - 2026-11-19
 ### Changed
 - Bumped the pinned `osxphotos` sidecar dependency from 0.78.0 to 0.78.1 (supersedes Dependabot #130). Verified against a real 33k-item library: `health`, `library-info` and `query` return clean JSON on stdout with an empty stderr.
