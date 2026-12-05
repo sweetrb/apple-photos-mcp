@@ -165,6 +165,37 @@ describe("PhotosDB cache revalidation", () => {
     expect(afterChange.elapsedMs).toBeGreaterThanOrEqual(PARSE_DELAY_MS * 0.8);
   }, 30_000);
 
+  it("a WAL-only commit (main Photos.sqlite untouched) invalidates the cache (#138)", async () => {
+    const { lib, sqlite } = makeLibrary();
+    const s = startSidecar(lib, false);
+    await s.readyPromise;
+
+    expect((await s.call()).dbCached).toBe(false);
+    expect((await s.call()).dbCached).toBe(true);
+
+    // Photos commits into the -wal file; the main file's mtime does not move
+    // until a checkpoint. A WAL appearing must read as a change...
+    const wal = `${sqlite}-wal`;
+    writeFileSync(wal, "w1");
+    const afterCreate = await s.call();
+    expect(afterCreate.dbCached).toBe(false);
+    expect((await s.call()).dbCached).toBe(true);
+
+    // ...and so must the WAL growing, even with an identical mtime.
+    const fixed = new Date(Date.now() + 5000);
+    utimesSync(wal, fixed, fixed);
+    expect((await s.call()).dbCached).toBe(false);
+    expect((await s.call()).dbCached).toBe(true);
+    writeFileSync(wal, "w1-more-frames");
+    utimesSync(wal, fixed, fixed);
+    expect((await s.call()).dbCached).toBe(false);
+
+    // A checkpoint truncating the WAL away is also a change.
+    expect((await s.call()).dbCached).toBe(true);
+    rmSync(wal);
+    expect((await s.call()).dbCached).toBe(false);
+  }, 30_000);
+
   it("with the opt-in, a changed library serves stale and refreshes behind it", async () => {
     const { lib, sqlite } = makeLibrary();
     const s = startSidecar(lib, true);

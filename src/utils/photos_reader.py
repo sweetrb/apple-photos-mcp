@@ -207,13 +207,27 @@ def _library_cache_key(library: str | None) -> str:
     return ""
 
 
-def _sqlite_mtime(sqlite_path: Path | None) -> float | None:
+def _sqlite_mtime(sqlite_path: Path | None) -> tuple | None:
+    """Staleness witness for a library: (Photos.sqlite mtime, WAL mtime, WAL size).
+
+    Photos commits through SQLite WAL, so new writes land in Photos.sqlite-wal
+    and the main file's mtime stays put until a checkpoint — which a long-held
+    reader snapshot in photolibraryd can postpone for days. The WAL's mtime
+    and size move on every commit. The main file stays in the tuple because a
+    checkpoint/restart changes it. A missing WAL is a valid state (None parts);
+    only an unstatable main file makes the witness unavailable."""
     if sqlite_path is None:
         return None
     try:
-        return sqlite_path.stat().st_mtime
+        main_mtime = sqlite_path.stat().st_mtime
     except OSError:
         return None
+    try:
+        wal = sqlite_path.with_name(sqlite_path.name + "-wal").stat()
+        wal_part = (wal.st_mtime, wal.st_size)
+    except OSError:
+        wal_part = (None, None)
+    return (main_mtime, *wal_part)
 
 
 def _parse_db(library: str | None) -> PhotosDB:
@@ -228,7 +242,7 @@ def _parse_db(library: str | None) -> PhotosDB:
 def _store_db(
     key: str,
     db: PhotosDB,
-    snapshot_mtime: float | None = None,
+    snapshot_mtime: tuple | None = None,
     snapshot_epoch: int | None = None,
 ) -> bool:
     """Record a freshly parsed db against the mtime of its staleness witness.
@@ -264,7 +278,7 @@ def _store_db(
 
 
 def _refresh_db_async(
-    library: str | None, key: str, snapshot_mtime: float | None, snapshot_epoch: int
+    library: str | None, key: str, snapshot_mtime: tuple | None, snapshot_epoch: int
 ) -> None:
     """Re-parse in the background and swap the result in. Failures leave the
     stale entry in place: a library that is mid-write (or briefly unreadable)
@@ -307,7 +321,7 @@ def _refresh_db_async(
 
 def _open_db(library: str | None) -> PhotosDB:
     """Open the Photos library (None = system default), reusing a cached
-    PhotosDB when the library's Photos.sqlite mtime is unchanged.
+    PhotosDB when the library's Photos.sqlite / Photos.sqlite-wal witness is unchanged.
 
     With STALE_WHILE_REVALIDATE, a changed library serves the previous parse
     immediately and refreshes on a background thread; without it (the default)
@@ -315,7 +329,7 @@ def _open_db(library: str | None) -> PhotosDB:
     global _db_cache_hit, _db_stale
     key = _library_cache_key(library)
 
-    snapshot_mtime: float | None = None
+    snapshot_mtime: tuple | None = None
     snapshot_epoch: int | None = None
 
     with _db_lock:
