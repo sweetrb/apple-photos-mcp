@@ -37870,36 +37870,50 @@ var PhotosManager = class {
   libraryArgs(library) {
     return library ? [flagArg("--library", library)] : [];
   }
-  dbMtimeMs(library) {
+  /**
+   * Staleness witness: Photos.sqlite mtime plus the WAL's mtime and size. Photos
+   * commits through SQLite WAL, so the main file's mtime does not move until a
+   * checkpoint (which a long-held reader snapshot can postpone for days); the WAL
+   * moves on every commit. A missing WAL is valid; an unstatable main file is not.
+   */
+  dbWitness(library) {
+    const db = libraryDbFile(library);
+    let main2;
     try {
-      return statSync2(libraryDbFile(library)).mtimeMs;
+      main2 = statSync2(db).mtimeMs;
     } catch {
       return null;
+    }
+    try {
+      const wal = statSync2(`${db}-wal`);
+      return `${main2}:${wal.mtimeMs}:${wal.size}`;
+    } catch {
+      return `${main2}::`;
     }
   }
   async run(command, args, timeoutMs, library, onProgress) {
     const cacheable = CACHEABLE_COMMANDS.has(command);
     let cacheKey = null;
-    let mtimeMs = null;
+    let witness = null;
     if (cacheable) {
-      mtimeMs = this.dbMtimeMs(library);
-      if (mtimeMs !== null) {
+      witness = this.dbWitness(library);
+      if (witness !== null) {
         cacheKey = `${command} ${JSON.stringify(args)} ${libraryDbFile(library)}`;
         const hit = this.cache.get(cacheKey);
-        if (hit && hit.mtimeMs === mtimeMs) {
+        if (hit && hit.witness === witness) {
           return hit.data;
         }
         if (hit) this.cache.delete(cacheKey);
         const pending = this.inFlight.get(cacheKey);
-        if (pending && pending.mtimeMs === mtimeMs) {
+        if (pending && pending.witness === witness) {
           return pending.promise;
         }
       }
     }
-    const promise2 = this.spawnAndCache(command, args, timeoutMs, cacheKey, mtimeMs, onProgress);
-    if (cacheKey !== null && mtimeMs !== null) {
+    const promise2 = this.spawnAndCache(command, args, timeoutMs, cacheKey, witness, onProgress);
+    if (cacheKey !== null && witness !== null) {
       const key = cacheKey;
-      const entry = { mtimeMs, promise: promise2 };
+      const entry = { witness, promise: promise2 };
       this.inFlight.set(key, entry);
       const cleanup = () => {
         if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
@@ -37908,7 +37922,7 @@ var PhotosManager = class {
     }
     return promise2;
   }
-  async spawnAndCache(command, args, timeoutMs, cacheKey, mtimeMs, onProgress) {
+  async spawnAndCache(command, args, timeoutMs, cacheKey, witness, onProgress) {
     const result = await runPhotosReader(command, args, timeoutMs, onProgress);
     if (result.error) {
       throw new Error(augmentPermissionError(result.error));
@@ -37916,8 +37930,8 @@ var PhotosManager = class {
     if (!result.data) {
       throw new Error("Python script returned no data");
     }
-    if (cacheKey !== null && mtimeMs !== null) {
-      this.cache.set(cacheKey, { mtimeMs, data: result.data });
+    if (cacheKey !== null && witness !== null) {
+      this.cache.set(cacheKey, { witness, data: result.data });
       while (this.cache.size > MAX_CACHE_ENTRIES) {
         const oldest = this.cache.keys().next().value;
         if (oldest === void 0) break;

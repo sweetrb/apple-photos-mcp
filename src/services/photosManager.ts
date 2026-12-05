@@ -48,8 +48,8 @@ function augmentPermissionError(message: string): string {
  * The Photos database file backing a library — the mtime witness for the
  * metadata cache. Mirrors the sidecar's resolution: an explicit library path
  * is ~-expanded and resolved; no library means the system default at
- * ~/Pictures/Photos Library.photoslibrary. Photos rewrites this SQLite file on
- * any library change, so its mtime is a reliable staleness signal.
+ * ~/Pictures/Photos Library.photoslibrary. Photos commits through SQLite WAL, so
+ * the staleness witness also covers the sibling Photos.sqlite-wal (see dbWitness).
  */
 function libraryDbFile(library?: string): string {
   let lib: string;
@@ -135,12 +135,12 @@ function validateNear(near: string): string {
 }
 
 interface CacheEntry {
-  mtimeMs: number;
+  witness: string;
   data: unknown;
 }
 
 interface InFlightEntry {
-  mtimeMs: number;
+  witness: string;
   promise: Promise<unknown>;
 }
 
@@ -187,11 +187,25 @@ export class PhotosManager {
     return library ? [flagArg("--library", library)] : [];
   }
 
-  private dbMtimeMs(library?: string): number | null {
+  /**
+   * Staleness witness: Photos.sqlite mtime plus the WAL's mtime and size. Photos
+   * commits through SQLite WAL, so the main file's mtime does not move until a
+   * checkpoint (which a long-held reader snapshot can postpone for days); the WAL
+   * moves on every commit. A missing WAL is valid; an unstatable main file is not.
+   */
+  private dbWitness(library?: string): string | null {
+    const db = libraryDbFile(library);
+    let main: number;
     try {
-      return statSync(libraryDbFile(library)).mtimeMs;
+      main = statSync(db).mtimeMs;
     } catch {
       return null;
+    }
+    try {
+      const wal = statSync(`${db}-wal`);
+      return `${main}:${wal.mtimeMs}:${wal.size}`;
+    } catch {
+      return `${main}::`;
     }
   }
 
@@ -204,30 +218,30 @@ export class PhotosManager {
   ): Promise<T> {
     const cacheable = CACHEABLE_COMMANDS.has(command);
     let cacheKey: string | null = null;
-    let mtimeMs: number | null = null;
+    let witness: string | null = null;
 
     if (cacheable) {
-      mtimeMs = this.dbMtimeMs(library);
-      if (mtimeMs !== null) {
+      witness = this.dbWitness(library);
+      if (witness !== null) {
         cacheKey = `${command} ${JSON.stringify(args)} ${libraryDbFile(library)}`;
         const hit = this.cache.get(cacheKey);
-        if (hit && hit.mtimeMs === mtimeMs) {
+        if (hit && hit.witness === witness) {
           return hit.data as T;
         }
         if (hit) this.cache.delete(cacheKey);
 
         const pending = this.inFlight.get(cacheKey);
-        if (pending && pending.mtimeMs === mtimeMs) {
+        if (pending && pending.witness === witness) {
           return pending.promise as Promise<T>;
         }
       }
     }
 
-    const promise = this.spawnAndCache<T>(command, args, timeoutMs, cacheKey, mtimeMs, onProgress);
+    const promise = this.spawnAndCache<T>(command, args, timeoutMs, cacheKey, witness, onProgress);
 
-    if (cacheKey !== null && mtimeMs !== null) {
+    if (cacheKey !== null && witness !== null) {
       const key = cacheKey;
-      const entry: InFlightEntry = { mtimeMs, promise };
+      const entry: InFlightEntry = { witness, promise };
       this.inFlight.set(key, entry);
       const cleanup = () => {
         if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
@@ -245,7 +259,7 @@ export class PhotosManager {
     args: string[],
     timeoutMs: number | undefined,
     cacheKey: string | null,
-    mtimeMs: number | null,
+    witness: string | null,
     onProgress?: (p: SidecarProgress) => void
   ): Promise<T> {
     const result = await runPhotosReader<T>(command, args, timeoutMs, onProgress);
@@ -256,8 +270,8 @@ export class PhotosManager {
       throw new Error("Python script returned no data");
     }
 
-    if (cacheKey !== null && mtimeMs !== null) {
-      this.cache.set(cacheKey, { mtimeMs, data: result.data });
+    if (cacheKey !== null && witness !== null) {
+      this.cache.set(cacheKey, { witness, data: result.data });
       // Bounded: evict the oldest insertions (Map preserves insertion order).
       while (this.cache.size > MAX_CACHE_ENTRIES) {
         const oldest = this.cache.keys().next().value;

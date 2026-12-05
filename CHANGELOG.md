@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.1.30] - 2026-12-05
+### Fixed
+- The library change check no longer ignores `Photos.sqlite-wal`. Photos commits through SQLite WAL, so the main file's mtime stays put until a checkpoint (which a long-held `photolibraryd` read snapshot can postpone for days), and both the resident sidecar's `PhotosDB` cache and the Node metadata cache kept serving a stale library — new photos reported "Photo not found". The staleness witness is now Photos.sqlite mtime + WAL mtime + WAL size (Python `_sqlite_mtime`, Node `dbWitness`); a missing WAL is a valid state. Reported with a repro and root-cause analysis by @benwickham (#138).
+
 ## [2.1.29] - 2026-11-30
 ### Fixed
 - Consumers installing with npm's `strict-allow-scripts` (e.g. `npm install --strict-allow-scripts=true apple-photos-mcp`, npm 11.20) no longer fail with `ESTRICTALLOWSCRIPTS`: the package now ships no install-time scripts. The contributor-only "this repo uses pnpm" guard moved unchanged from `preinstall` to the start of `prepare`, which npm never runs for registry-tarball installs, so it still blocks npm/yarn in git checkouts. Same fix as sweetrb/apple-notes-mcp#345 (reported by @wsmartf).
