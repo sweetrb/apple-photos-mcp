@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "apple-photos",
-      "version": "2.1.30",
+      "version": "2.1.31",
       "source": {
         "source": "local",
         "path": "./codex"
