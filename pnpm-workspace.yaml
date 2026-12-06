@@ -57,6 +57,16 @@ overrides:
   # the HTTP transport this stdio server never enters, so exposure is near-zero.
   # Two-sided range, never an exact pin, for the reason recorded on fast-uri below.
   body-parser: ">=2.4.0 <3"
+  # GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh (high) and
+  # GHSA-w3gc-668g-rf8f (high), all fixed in 7.1.1. Floor is 7.1.2 (published
+  # 2026-11-29, cleared the 7-day minimumReleaseAge soak 2026-12-06; no
+  # minimumReleaseAgeExclude carve-out). Reached as @modelcontextprotocol/sdk ->
+  # cross-spawn (runtime scope, used only by the SDK's stdio CLIENT transport,
+  # which this server never imports, so it is absent from the shipped
+  # build/index.js bundle) and eslint -> cross-spawn (dev). Capped below 8 so
+  # the override never crosses a major. Two-sided range, never an exact pin,
+  # for the reason recorded on fast-uri below.
+  cross-spawn: ">=7.1.2 <8"
   # GHSA-mh99-v99m-4gvg / CVE-2026-14257 (high): unbounded brace expansion.
   # Dev toolchain only -- brace-expansion is not in the shipped bundle -- but
   # three separate majors are reachable here (eslint -> minimatch@3 -> v1,

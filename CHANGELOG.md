@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.1.31] - 2026-12-06
+### Security
+- **`cross-spawn` override floor added at `>=7.1.2 <8`** for GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh (high) and GHSA-w3gc-668g-rf8f (high), all fixed in 7.1.1; the tree was on 7.0.6. Floored at 7.1.2 (published 2026-11-29, past the 7-day `minimumReleaseAge` soak, no carve-out) and capped below the next major. Reached through `@modelcontextprotocol/sdk` (runtime scope, the SDK's stdio client transport — not imported by this server, so absent from the shipped bundle) and through `eslint` (dev).
+
 ## [2.1.30] - 2026-12-05
 ### Fixed
 - The library change check no longer ignores `Photos.sqlite-wal`. Photos commits through SQLite WAL, so the main file's mtime stays put until a checkpoint (which a long-held `photolibraryd` read snapshot can postpone for days), and both the resident sidecar's `PhotosDB` cache and the Node metadata cache kept serving a stale library — new photos reported "Photo not found". The staleness witness is now Photos.sqlite mtime + WAL mtime + WAL size (Python `_sqlite_mtime`, Node `dbWitness`); a missing WAL is a valid state. Reported with a repro and root-cause analysis by @benwickham (#138).
