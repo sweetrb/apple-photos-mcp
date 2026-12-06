@@ -109,6 +109,26 @@ class Photo:
         _log({"op": "set_date", "uuid": self._uuid, "value": value.isoformat()})
 
     @property
+    def location(self):
+        loc = self._rec().get("location")
+        return (loc[0], loc[1]) if loc else (None, None)
+
+    @location.setter
+    def location(self, value):
+        if self._rec().get("failLocation"):
+            raise ValueError("simulated AppleScript failure")
+        if value is not None and not isinstance(value, tuple):
+            raise ValueError("location must be a tuple of (latitude, longitude)")
+        self._rec()["location"] = list(value) if value is not None else None
+        _log(
+            {
+                "op": "set_location",
+                "uuid": self._uuid,
+                "value": list(value) if value is not None else None,
+            }
+        )
+
+    @property
     def filename(self):
         return self._rec().get("filename", f"{self._uuid}.jpg")
 

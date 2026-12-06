@@ -5,7 +5,8 @@ Called by the TypeScript MCP server via child_process.
 
 Reads go through osxphotos (direct SQLite parse). The OPT-IN write commands
 (create-album, add-to-album, remove-from-album, set-photo-metadata,
-set-keywords, set-photo-date, import-photos) go through photoscript, which
+set-keywords, set-photo-date, set-location, import-photos) go through
+photoscript, which
 drives Photos.app over AppleScript — they are refused unless
 APPLE_PHOTOS_MCP_ENABLE_WRITES is set (the TS layer gates them too; this is
 defense in depth for direct CLI invocation). get-selected-photos is the one
@@ -1752,6 +1753,82 @@ def cmd_set_photo_date(args):
     }
 
 
+def _location_payload(loc) -> dict:
+    """photoscript's (lat, lon) tuple (either member None when unset) → JSON."""
+    lat, lon = (loc or (None, None))[:2]
+    return {"latitude": lat, "longitude": lon}
+
+
+def _parse_coordinate(value: float, name: str, limit: float) -> float:
+    if not math.isfinite(value) or not -limit <= value <= limit:
+        raise RuntimeError(f"--{name} must be a number between -{limit:g} and {limit:g}")
+    return float(value)
+
+
+def cmd_set_location(args):
+    """Set (or clear) the GPS location of one or more photos — DRY RUN unless
+    --apply is passed.
+
+    Either --latitude AND --longitude (decimal degrees, WGS84) or --clear is
+    required. Like Photos.app's "Adjust Location", this edits the location
+    stored in the Photos LIBRARY only; the original file's EXIF is never
+    touched. Photos reverse-geocodes the new coordinates into place names on
+    its own schedule. Every target is resolved first (unknown UUIDs come back
+    in notFound), and each photo's before/after is echoed so an applied change
+    can be reverted (before = null/null → revert with --clear)."""
+    _require_writes()
+    has_coords = args.latitude is not None or args.longitude is not None
+    if args.clear and has_coords:
+        raise RuntimeError("Pass either --latitude/--longitude or --clear, not both")
+    if not args.clear and (args.latitude is None or args.longitude is None):
+        raise RuntimeError(
+            "Pass both --latitude and --longitude (decimal degrees), or --clear"
+        )
+    if args.clear:
+        target = None
+    else:
+        target = (
+            _parse_coordinate(args.latitude, "latitude", 90.0),
+            _parse_coordinate(args.longitude, "longitude", 180.0),
+        )
+    ps = _photoscript()
+    found, not_found = _resolve_photos(ps, args.uuid)
+    if not found:
+        raise RuntimeError("No requested photo exists: " + ", ".join(not_found))
+    photos: list[dict] = []
+    failed: list[dict] = []
+    applied = False
+    try:
+        for photo in found:
+            before = _location_payload(photo.location)
+            entry = {"uuid": photo.uuid, "before": before}
+            if args.apply:
+                try:
+                    photo.location = target
+                    applied = True
+                except Exception as exc:  # one bad photo must not hide the rest
+                    failed.append({"uuid": photo.uuid, "error": str(exc)})
+                    continue
+                entry["after"] = _location_payload(photo.location)
+            else:
+                entry["after"] = _location_payload(target)
+            photos.append(entry)
+    finally:
+        if args.apply:
+            _mark_library_written()
+    return {
+        "latitude": None if target is None else target[0],
+        "longitude": None if target is None else target[1],
+        "cleared": target is None,
+        "applied": applied,
+        "dryRun": not args.apply,
+        "updatedCount": len(photos) if args.apply else 0,
+        "photos": photos,
+        "notFound": not_found,
+        "failed": failed,
+    }
+
+
 def cmd_import_photos(args):
     """Import files into the Photos library (optionally into an existing album).
 
@@ -1997,6 +2074,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Actually write the new date (default is a dry run)",
     )
 
+    p = sub.add_parser("set-location")
+    p.add_argument("--uuid", action="append", required=True, help="Photo UUID(s)")
+    p.add_argument("--latitude", type=float, help="Latitude, decimal degrees (-90..90)")
+    p.add_argument("--longitude", type=float, help="Longitude, decimal degrees (-180..180)")
+    p.add_argument(
+        "--clear", action="store_true", help="Remove the location instead of setting one"
+    )
+    p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Actually write the location (default is a dry run)",
+    )
+
     p = sub.add_parser("import-photos")
     p.add_argument(
         "--path", action="append", required=True, help="Absolute file path (repeatable)"
@@ -2033,6 +2123,7 @@ HANDLERS = {
     "set-photo-metadata": cmd_set_photo_metadata,
     "set-keywords": cmd_set_keywords,
     "set-photo-date": cmd_set_photo_date,
+    "set-location": cmd_set_location,
     "import-photos": cmd_import_photos,
 }
 

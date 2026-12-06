@@ -10,7 +10,7 @@ ends, explained below.
 | Path | Backend | Why |
 |------|---------|-----|
 | **Reads** — `query`, browse, `export`, diagnostics | **osxphotos**, reading the Photos SQLite DB directly | Fast, no app scripting, no Automation prompt, no Photos.app launch. |
-| **Writes** — `create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, `import-photos` (opt-in, gated behind `APPLE_PHOTOS_MCP_ENABLE_WRITES=1`) | **photoscript → AppleScript → Photos.app** | The only *safe, supported* way to mutate the live library. |
+| **Writes** — `create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, `set-location`, `import-photos` (opt-in, gated behind `APPLE_PHOTOS_MCP_ENABLE_WRITES=1`) | **photoscript → AppleScript → Photos.app** | The only *safe, supported* way to mutate the live library. |
 | **`get-selected-photos`** — the one photoscript-backed READ (not gated) | **photoscript → AppleScript → Photos.app**, then osxphotos for the metadata | A live GUI selection exists only inside Photos.app; nothing in the database describes it. |
 
 ## Why not write to the SQLite DB the way we read it?

@@ -345,6 +345,32 @@ export interface SetPhotoDateResult {
   dryRun: boolean;
 }
 
+export interface PhotoLocation {
+  /** Decimal degrees, or null when the photo has no location. */
+  latitude: number | null;
+  longitude: number | null;
+}
+
+export interface SetLocationResult {
+  /** The requested latitude (null when clearing). */
+  latitude: number | null;
+  /** The requested longitude (null when clearing). */
+  longitude: number | null;
+  /** True when the request removed the location instead of setting one. */
+  cleared: boolean;
+  /** True only when at least one photo was actually written (dryRun=false). */
+  applied: boolean;
+  dryRun: boolean;
+  /** Photos written (0 on a dry run). */
+  updatedCount: number;
+  /** Per photo: location before, and after (the would-be value on a dry run). */
+  photos: Array<{ uuid: string; before: PhotoLocation; after: PhotoLocation }>;
+  /** Requested UUIDs that don't exist in the library. */
+  notFound: string[];
+  /** Photos whose write raised an error (the others were still written). */
+  failed: Array<{ uuid: string; error: string }>;
+}
+
 export interface ImportPhotosResult {
   /** Number of validated source files handed to Photos. */
   requestedCount: number;

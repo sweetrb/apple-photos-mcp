@@ -70,6 +70,7 @@ describe("PhotosManager construction", () => {
     expect(typeof m.setPhotoMetadata).toBe("function");
     expect(typeof m.setKeywords).toBe("function");
     expect(typeof m.setPhotoDate).toBe("function");
+    expect(typeof m.setLocation).toBe("function");
     expect(typeof m.importPhotos).toBe("function");
   });
 
@@ -135,6 +136,16 @@ describe("write tools are gated off by default", () => {
     await expect(
       m.setPhotoDate("0000-0000", { date: "2026-01-01T00:00:00", dryRun: true })
     ).rejects.toThrow(gated);
+  });
+
+  it("setLocation is refused — even as a dry run", async () => {
+    const m = new PhotosManager();
+    await expect(
+      m.setLocation(["0000-0000"], { latitude: 51.5, longitude: -0.12 })
+    ).rejects.toThrow(gated);
+    await expect(m.setLocation(["0000-0000"], { clear: true, dryRun: true })).rejects.toThrow(
+      gated
+    );
   });
 
   it("importPhotos is refused", async () => {

@@ -20,10 +20,13 @@
  *      invalidation + sidecar re-parse, end-to-end),
  *   7. (2.1.0) round-trips the photo's DATE: dry run (verifies nothing was
  *      written), real +1h shift, then revert from the echoed before value,
+ *   7b. round-trips the photo's LOCATION with set-location: dry run (nothing
+ *      written), real write of a test point, then revert to the echoed before
+ *      value (or clear, when the photo had no location),
  *   8. (2.1.0) imports a freshly generated 100×100 random-pixel JPEG into a
  *      scratch album, titles it clearly, and verifies it round-trips,
  *   9. afterAll: deletes the test albums and force-restores the photo's
- *      title/keywords/date via photoscript directly — deletion is
+ *      title/keywords/date/location via photoscript directly — deletion is
  *      deliberately NOT an MCP tool, so cleanup goes straight at the backend.
  *
  * KNOWN RESIDUE: the imported test photo itself CANNOT be deleted
@@ -59,6 +62,9 @@ let originalDate: string | null = null;
 let keywordsRestored = false;
 let titleRestored = false;
 let dateRestored = false;
+let originalLocation: { latitude: number | null; longitude: number | null } | null = null;
+let locationRestored = false;
+const TEST_LOCATION = { latitude: 48.8584, longitude: 2.2945 };
 let albumUuid: string | null = null;
 let importedUuid: string | null = null;
 
@@ -136,6 +142,10 @@ if spec.get("uuid"):
     if spec.get("restoreDate") is not None:
         p.date = datetime.fromisoformat(spec["restoreDate"])
         restored.append("date")
+    if spec.get("restoreLocation") is not None:
+        loc = spec["restoreLocation"]
+        p.location = None if loc[0] is None else (loc[0], loc[1])
+        restored.append("location")
 print(json.dumps({"deletedAlbums": deleted, "restored": restored}))
 `;
   const spec = {
@@ -144,6 +154,10 @@ print(json.dumps({"deletedAlbums": deleted, "restored": restored}))
     restoreKeywords: !keywordsRestored && originalKeywords !== null ? originalKeywords : null,
     restoreTitle: !titleRestored && originalTitle !== null ? originalTitle : null,
     restoreDate: !dateRestored && originalDate !== null ? originalDate : null,
+    restoreLocation:
+      !locationRestored && originalLocation !== null
+        ? [originalLocation.latitude, originalLocation.longitude]
+        : null,
   };
   const out = execFileSync(VENV_PYTHON, ["-c", cleanup, JSON.stringify(spec)], {
     encoding: "utf-8",
@@ -287,6 +301,53 @@ describe("live write tools (opt-in: APPLE_PHOTOS_MCP_LIVE_WRITE_TEST=1)", () => 
     expect(reverted.applied).toBe(true);
     expect(reverted.after).toBe(originalDate);
     dateRestored = true;
+  }, 300_000);
+
+  // --- set-location (dry run → apply → revert) ---
+
+  it("set-location DRY RUN previews the change and writes NOTHING", async (ctx) => {
+    if (!ready) ctx.skip();
+    const dry = await mgr.setLocation([photoA], TEST_LOCATION); // dryRun default
+    expect(dry.dryRun).toBe(true);
+    expect(dry.applied).toBe(false);
+    expect(dry.updatedCount).toBe(0);
+    expect(dry.photos[0].after).toEqual(TEST_LOCATION);
+    originalLocation = dry.photos[0].before;
+    const again = await mgr.setLocation([photoA], TEST_LOCATION);
+    expect(again.photos[0].before).toEqual(originalLocation);
+  }, 300_000);
+
+  it("set-location dryRun=false writes the location", async (ctx) => {
+    if (!ready) ctx.skip();
+    const applied = await mgr.setLocation([photoA], { ...TEST_LOCATION, dryRun: false });
+    expect(applied.applied).toBe(true);
+    expect(applied.updatedCount).toBe(1);
+    expect(applied.failed).toEqual([]);
+    expect(applied.photos[0].before).toEqual(originalLocation);
+    expect(applied.photos[0].after.latitude).toBeCloseTo(TEST_LOCATION.latitude, 4);
+    expect(applied.photos[0].after.longitude).toBeCloseTo(TEST_LOCATION.longitude, 4);
+  }, 300_000);
+
+  it("set-location REVERTS from the echoed before value", async (ctx) => {
+    if (!ready) ctx.skip();
+    const before = originalLocation as { latitude: number | null; longitude: number | null };
+    const reverted =
+      before.latitude === null || before.longitude === null
+        ? await mgr.setLocation([photoA], { clear: true, dryRun: false })
+        : await mgr.setLocation([photoA], {
+            latitude: before.latitude,
+            longitude: before.longitude,
+            dryRun: false,
+          });
+    expect(reverted.applied).toBe(true);
+    const after = reverted.photos[0].after;
+    if (before.latitude === null || before.longitude === null) {
+      expect(after).toEqual({ latitude: null, longitude: null });
+    } else {
+      expect(after.latitude).toBeCloseTo(before.latitude, 4);
+      expect(after.longitude).toBeCloseTo(before.longitude as number, 4);
+    }
+    locationRestored = true;
   }, 300_000);
 
   // --- 2.1.0: import-photos (generated JPEG → scratch album → verify) ---

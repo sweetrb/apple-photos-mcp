@@ -328,10 +328,11 @@ describe("outputSchema contract (real server over stdio)", () => {
     "set-photo-metadata",
     "set-keywords",
     "set-photo-date",
+    "set-location",
     "import-photos",
   ];
 
-  it("registers all seven write tools even while the gate is closed", async () => {
+  it("registers all eight write tools even while the gate is closed", async () => {
     const { tools } = await client.listTools();
     const names = new Set(tools.map((t) => t.name));
     for (const tool of WRITE_TOOLS) {
@@ -366,6 +367,17 @@ describe("outputSchema contract (real server over stdio)", () => {
     const result = (await client.callTool({
       name: "set-photo-date",
       arguments: { uuid: "0000-0000", shiftSeconds: 60, dryRun: true },
+    })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+
+    expect(result.isError).toBe(true);
+    const text = result.content?.map((c) => c.text ?? "").join("\n") ?? "";
+    expect(text).toMatch(/read-only by default/);
+  }, 15_000);
+
+  it("a gated set-location DRY RUN is also refused (the gate covers previews)", async () => {
+    const result = (await client.callTool({
+      name: "set-location",
+      arguments: { uuid: ["0000-0000"], latitude: 51.5, longitude: -0.12, dryRun: true },
     })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
 
     expect(result.isError).toBe(true);

@@ -160,7 +160,8 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
         detail:
           `disabled — server is read-only (the default). To enable the write tools ` +
           `(create-album, add-to-album, remove-from-album, set-photo-metadata, ` +
-          `set-keywords, set-photo-date, import-photos), set ${WRITES_ENV}=1 in the ` +
+          `set-keywords, set-photo-date, set-location, import-photos), set ${WRITES_ENV}=1 ` +
+          `in the ` +
           `server env or config.json and restart. See ${WRITE_TOOLS_URL}`,
       });
     } else {

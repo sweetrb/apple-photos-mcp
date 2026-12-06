@@ -17,7 +17,7 @@ directory.
 
 **Write tools exist but are gated:** `create-album`, `add-to-album`,
 `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`,
-and `import-photos` only work when the user has set
+`set-location`, and `import-photos` only work when the user has set
 `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (env or config.json + server restart).
 Until then every write call returns a clear opt-in error — **run `doctor`
 first** when writes matter: its `writes` check reports the gate state. Even
@@ -174,6 +174,19 @@ Rules that keep writes safe and predictable:
   Whole batches with one wrong clock shift with `shiftSeconds` (the same
   offset per photo) instead of an absolute `date`. Photos-library date only —
   the file's EXIF is never touched (same as Photos.app's *Adjust Date & Time*).
+- **`set-location` is a DRY RUN by default, and batched.** It puts ONE
+  latitude/longitude on 1–100 photos (or removes it with `clear: true`):
+  ```
+  1. get-photo on a sibling shot with GPS (or the user's coordinates) → lat/lon
+  2. set-location uuid=[…] latitude=… longitude=…          ← dryRun defaults TRUE
+     → per-photo before/after, writes NOTHING
+  3. set-location … dryRun=false                            ← the actual write
+  4. keep each photo's echoed `before` — revert with those values (clear=true
+     where before was null/null)
+  ```
+  Check `notFound` and `failed` in the result: the other photos are still
+  written. Photos-library location only — EXIF is never touched (same as
+  Photos.app's *Adjust Location*); Photos fills in place names later.
 - **`import-photos` is add-only and CANNOT be undone programmatically** (no
   AppleScript photo-delete verb) — confirm the file list with the user before
   importing. Sources must exist under the export allowlist roots; the target
@@ -263,6 +276,7 @@ Rules that keep writes safe and predictable:
 | `set-photo-metadata` | *(write, gated)* Set title/description/favorite; echoes before/after for undo |
 | `set-keywords` | *(write, gated)* Add/remove keywords with union semantics — unmentioned keywords preserved |
 | `set-photo-date` | *(write, gated)* Fix a photo's date (absolute or `shiftSeconds`); **dry run by default**, before/after echoed for revert; Photos-DB date only |
+| `set-location` | *(write, gated)* Set or clear the GPS location of 1–100 photos; **dry run by default**, per-photo before/after echoed for revert; Photos-DB location only |
 | `import-photos` | *(write, gated)* Import files into the library (optionally into an existing album); add-only, cannot be undone programmatically |
 
 ## Error Handling
@@ -300,6 +314,7 @@ Rules that keep writes safe and predictable:
 - "Tag / caption / favorite these" → *(writes gated)* `set-keywords` (union merge) / `set-photo-metadata`
 - "These photos" (selected in Photos.app) → `get-selected-photos` → feed the UUIDs onward
 - "The dates on these are wrong" → *(writes gated)* `set-photo-date` — dry run first, then `dryRun: false`
+- "These were taken at X / fix the location" → *(writes gated)* `set-location` — dry run first, then `dryRun: false`
 - "Photos near the cabin / at these coordinates" → `query` with `near: "lat,lon,radiusKm"`
 - "The good ones / best shots" → `query` with `minScore` (+ `newestFirst`)
 - "Photos with text / of receipts" → `query` with `detectedText` (combine with `screenshot` or dates)

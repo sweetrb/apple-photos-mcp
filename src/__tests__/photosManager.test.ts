@@ -963,6 +963,16 @@ describe("PhotosManager write tools", () => {
       expect(runMock).not.toHaveBeenCalled();
     });
 
+    it("setLocation is refused before anything spawns — even a dry run", async () => {
+      await expect(manager.setLocation(["A1B2"], { latitude: 1, longitude: 2 })).rejects.toThrow(
+        gatedError
+      );
+      await expect(manager.setLocation(["A1B2"], { clear: true, dryRun: true })).rejects.toThrow(
+        gatedError
+      );
+      expect(runMock).not.toHaveBeenCalled();
+    });
+
     it("importPhotos is refused before anything spawns", async () => {
       await expect(manager.importPhotos(["/tmp/scan.jpg"])).rejects.toThrow(gatedError);
       expect(runMock).not.toHaveBeenCalled();
@@ -1190,6 +1200,84 @@ describe("PhotosManager write tools", () => {
 
     it("rejects NEITHER date nor shiftSeconds without spawning", async () => {
       await expect(manager.setPhotoDate("U1", {})).rejects.toThrow(/exactly one/i);
+      expect(runMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("setLocation", () => {
+    const dryResult = {
+      data: {
+        latitude: 32.803,
+        longitude: -79.743,
+        cleared: false,
+        applied: false,
+        dryRun: true,
+        updatedCount: 0,
+        photos: [],
+        notFound: [],
+        failed: [],
+      },
+    };
+
+    it("is a DRY RUN by default — no --apply token; negative coords stay dash-safe", async () => {
+      runMock.mockResolvedValue(dryResult);
+      await manager.setLocation(["U1", "U2"], { latitude: 32.803, longitude: -79.743 });
+      expect(runMock).toHaveBeenCalledWith(
+        "set-location",
+        ["--uuid=U1", "--uuid=U2", "--latitude=32.803", "--longitude=-79.743"],
+        expect.any(Number),
+        undefined
+      );
+    });
+
+    it("only dryRun: false adds --apply", async () => {
+      runMock.mockResolvedValue({ data: { ...dryResult.data, applied: true, dryRun: false } });
+      await manager.setLocation(["U1"], { latitude: 0, longitude: 0, dryRun: false });
+      expect(runMock.mock.calls[0][1]).toEqual([
+        "--uuid=U1",
+        "--latitude=0",
+        "--longitude=0",
+        "--apply",
+      ]);
+    });
+
+    it("clear: true sends --clear and no coordinates", async () => {
+      runMock.mockResolvedValue(dryResult);
+      await manager.setLocation(["U1"], { clear: true, dryRun: false });
+      expect(runMock.mock.calls[0][1]).toEqual(["--uuid=U1", "--clear", "--apply"]);
+    });
+
+    it("rejects coordinates together with clear without spawning", async () => {
+      await expect(
+        manager.setLocation(["U1"], { latitude: 1, longitude: 2, clear: true })
+      ).rejects.toThrow(/not both/);
+      expect(runMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a missing latitude or longitude without spawning", async () => {
+      await expect(manager.setLocation(["U1"], { latitude: 1 })).rejects.toThrow(/both latitude/);
+      await expect(manager.setLocation(["U1"], { longitude: 1 })).rejects.toThrow(/both latitude/);
+      await expect(manager.setLocation(["U1"], {})).rejects.toThrow(/both latitude/);
+      expect(runMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects out-of-range or non-finite coordinates without spawning", async () => {
+      await expect(manager.setLocation(["U1"], { latitude: 91, longitude: 0 })).rejects.toThrow(
+        /latitude must be/
+      );
+      await expect(manager.setLocation(["U1"], { latitude: 0, longitude: -180.5 })).rejects.toThrow(
+        /longitude must be/
+      );
+      await expect(
+        manager.setLocation(["U1"], { latitude: Number.NaN, longitude: 0 })
+      ).rejects.toThrow(/latitude must be/);
+      expect(runMock).not.toHaveBeenCalled();
+    });
+
+    it("requires at least one UUID", async () => {
+      await expect(manager.setLocation([], { latitude: 0, longitude: 0 })).rejects.toThrow(
+        /At least one UUID/
+      );
       expect(runMock).not.toHaveBeenCalled();
     });
   });

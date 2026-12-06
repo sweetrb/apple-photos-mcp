@@ -25,6 +25,7 @@ import type {
   RemoveFromAlbumResult,
   SelectedPhotosResult,
   SetKeywordsResult,
+  SetLocationResult,
   SetPhotoDateResult,
   SetPhotoMetadataResult,
   ThumbnailResult,
@@ -100,6 +101,13 @@ const ALBUM_REBUILD_TIMEOUT_MS = 10 * 60 * 1000;
  * gets the same generous budget as the album rebuild.
  */
 const IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * set-location is a BATCH write: several AppleScript round-trips per photo
+ * (resolve, read before, write + verify, read after) for up to 100 photos, so
+ * it gets the same 10-minute budget as the other long-running writes.
+ */
+const LOCATION_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * get-selected-photos is one AppleScript round-trip for the selection plus an
@@ -607,6 +615,51 @@ export class PhotosManager {
     // dryRun defaults to TRUE: only an explicit false writes.
     if (opts.dryRun === false) args.push("--apply");
     return this.runWrite<SetPhotoDateResult>("set-photo-date", args, WRITE_TIMEOUT_MS);
+  }
+
+  /**
+   * Set (or clear) the GPS location of up to 100 photos. DRY RUN unless
+   * dryRun === false. Pass both latitude and longitude (decimal degrees), or
+   * clear: true — never both. Photos-library location only (like Photos.app's
+   * "Adjust Location"); the file's EXIF is never touched.
+   */
+  async setLocation(
+    uuids: string[],
+    opts: { latitude?: number; longitude?: number; clear?: boolean; dryRun?: boolean }
+  ): Promise<SetLocationResult> {
+    if (uuids.length === 0) {
+      throw new Error("At least one UUID is required");
+    }
+    const hasLat = opts.latitude !== undefined;
+    const hasLon = opts.longitude !== undefined;
+    if (opts.clear === true) {
+      if (hasLat || hasLon) {
+        throw new Error("Pass either latitude/longitude or clear, not both");
+      }
+    } else if (!hasLat || !hasLon) {
+      throw new Error("Pass both latitude and longitude (decimal degrees), or clear: true");
+    }
+    for (const [name, value, limit] of [
+      ["latitude", opts.latitude, 90],
+      ["longitude", opts.longitude, 180],
+    ] as const) {
+      if (value !== undefined && (!Number.isFinite(value) || Math.abs(value) > limit)) {
+        throw new Error(`${name} must be a number between -${limit} and ${limit}`);
+      }
+    }
+    const args: string[] = [];
+    for (const uuid of uuids) {
+      args.push(flagArg("--uuid", uuid));
+    }
+    if (opts.clear === true) {
+      args.push("--clear");
+    } else {
+      args.push(flagArg("--latitude", opts.latitude as number));
+      args.push(flagArg("--longitude", opts.longitude as number));
+    }
+    // dryRun defaults to TRUE: only an explicit false writes.
+    if (opts.dryRun === false) args.push("--apply");
+    return this.runWrite<SetLocationResult>("set-location", args, LOCATION_TIMEOUT_MS);
   }
 
   /**

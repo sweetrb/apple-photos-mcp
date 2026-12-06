@@ -2,7 +2,8 @@
  * Hermetic tests for photos_reader.py's photoscript-backed command logic —
  * the write gate, target validation, create-album idempotency, add/remove
  * membership math, the remove rebuild sequence, union keyword merges,
- * before/after echoes, set-photo-date's dry-run-by-default contract,
+ * before/after echoes, set-photo-date's and set-location's dry-run-by-default
+ * contracts,
  * import-photos path validation, and the get-selected-photos GUI bridge.
  *
  * The REAL sidecar script runs one-shot under python3 with PYTHONPATH pointing
@@ -53,6 +54,10 @@ interface FakeState {
       favorite?: boolean;
       keywords?: string[];
       date?: string;
+      /** [latitude, longitude], or absent/null for no location. */
+      location?: [number, number] | null;
+      /** Make the fake's location setter raise (simulates an AppleScript error). */
+      failLocation?: boolean;
       filename?: string;
       width?: number;
       height?: number;
@@ -145,6 +150,8 @@ describe("photos_reader write commands (hermetic, fake photoscript)", () => {
         ["set-keywords", "--uuid=0001", "--add=k"],
         ["set-photo-date", "--uuid=0001", "--shift-seconds=60"],
         ["set-photo-date", "--uuid=0001", "--shift-seconds=60", "--apply"],
+        ["set-location", "--uuid=0001", "--latitude=1", "--longitude=2"],
+        ["set-location", "--uuid=0001", "--latitude=1", "--longitude=2", "--apply"],
         ["import-photos", "--path=/tmp/nonexistent.jpg"],
       ]) {
         const r = runReader(args, baseState(), { writesEnabled: false });
@@ -438,6 +445,133 @@ describe("photos_reader write commands (hermetic, fake photoscript)", () => {
       expect(r.status).toBe(0);
       expect(r.json.after).toBe("2026-01-01T12:00:00");
       expect(r.json.shiftSeconds).toBe(-3600);
+    });
+  });
+
+  describe("set-location (dry run by default, batch)", () => {
+    const withLocation = (): FakeState => {
+      const state = baseState();
+      state.photos["0002"].location = [51.5, -0.12];
+      return state;
+    };
+    const locWrites = (r: RunResult) => r.log.filter((e) => e.op === "set_location");
+
+    it("without --apply it echoes before/after per photo and writes NOTHING", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(
+        ["set-location", "--uuid=0001", "--uuid=0002", "--latitude=32.803", "--longitude=-79.743"],
+        withLocation()
+      );
+      expect(r.status).toBe(0);
+      expect(r.json.dryRun).toBe(true);
+      expect(r.json.applied).toBe(false);
+      expect(r.json.updatedCount).toBe(0);
+      expect(r.json.photos).toEqual([
+        {
+          uuid: "0001",
+          before: { latitude: null, longitude: null },
+          after: { latitude: 32.803, longitude: -79.743 },
+        },
+        {
+          uuid: "0002",
+          before: { latitude: 51.5, longitude: -0.12 },
+          after: { latitude: 32.803, longitude: -79.743 },
+        },
+      ]);
+      expect(locWrites(r)).toEqual([]);
+    });
+
+    it("with --apply it writes every photo and reads the location back", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(
+        [
+          "set-location",
+          "--uuid=0001",
+          "--uuid=0002",
+          "--latitude=32.803",
+          "--longitude=-79.743",
+          "--apply",
+        ],
+        withLocation()
+      );
+      expect(r.status).toBe(0);
+      expect(r.json.applied).toBe(true);
+      expect(r.json.dryRun).toBe(false);
+      expect(r.json.updatedCount).toBe(2);
+      expect(locWrites(r).map((e) => [e.uuid, e.value])).toEqual([
+        ["0001", [32.803, -79.743]],
+        ["0002", [32.803, -79.743]],
+      ]);
+      const photos = r.json.photos as Array<{ after: unknown }>;
+      expect(
+        photos.every((p) => JSON.stringify(p.after) === '{"latitude":32.803,"longitude":-79.743}')
+      ).toBe(true);
+    });
+
+    it("--clear removes the location (photoscript gets None)", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-location", "--uuid=0002", "--clear", "--apply"], withLocation());
+      expect(r.status).toBe(0);
+      expect(r.json.cleared).toBe(true);
+      expect(r.json.latitude).toBeNull();
+      expect(locWrites(r)).toEqual([{ op: "set_location", uuid: "0002", value: null }]);
+      expect((r.json.photos as Array<{ after: unknown }>)[0].after).toEqual({
+        latitude: null,
+        longitude: null,
+      });
+    });
+
+    it("reports unknown UUIDs in notFound and still writes the rest", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader([
+        "set-location",
+        "--uuid=0001",
+        "--uuid=DEAD1",
+        "--latitude=1",
+        "--longitude=2",
+        "--apply",
+      ]);
+      expect(r.status).toBe(0);
+      expect(r.json.notFound).toEqual(["DEAD1"]);
+      expect(locWrites(r).map((e) => e.uuid)).toEqual(["0001"]);
+    });
+
+    it("fails clearly when NO requested photo exists", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-location", "--uuid=DEAD1", "--latitude=1", "--longitude=2"]);
+      expect(r.status).toBe(1);
+      expect(String(r.json.error)).toMatch(/No requested photo exists: DEAD1/);
+    });
+
+    it("collects a per-photo write failure without hiding the others", (ctx) => {
+      if (!python) ctx.skip();
+      const state = baseState();
+      state.photos["0001"].failLocation = true;
+      const r = runReader(
+        ["set-location", "--uuid=0001", "--uuid=0003", "--latitude=1", "--longitude=2", "--apply"],
+        state
+      );
+      expect(r.status).toBe(0);
+      expect(r.json.failed).toEqual([{ uuid: "0001", error: "simulated AppleScript failure" }]);
+      expect(r.json.updatedCount).toBe(1);
+      expect(locWrites(r).map((e) => e.uuid)).toEqual(["0003"]);
+    });
+
+    it("rejects missing, mixed, or out-of-range coordinates before writing", (ctx) => {
+      if (!python) ctx.skip();
+      for (const [args, msg] of [
+        [["--latitude=1"], /both --latitude and --longitude/],
+        [[], /both --latitude and --longitude/],
+        [["--latitude=1", "--longitude=2", "--clear"], /not both/],
+        [["--latitude=90.5", "--longitude=0"], /--latitude must be/],
+        [["--latitude=0", "--longitude=-181"], /--longitude must be/],
+        [["--latitude=nan", "--longitude=0"], /--latitude must be/],
+      ] as Array<[string[], RegExp]>) {
+        const r = runReader(["set-location", "--uuid=0001", ...args, "--apply"]);
+        expect(r.status, args.join(" ")).toBe(1);
+        expect(String(r.json.error)).toMatch(msg);
+        expect(locWrites(r)).toEqual([]);
+      }
     });
   });
 

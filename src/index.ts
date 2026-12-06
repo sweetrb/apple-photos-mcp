@@ -45,7 +45,7 @@ const server = new McpServer({
     "exact-duplicate groups; and export originals or edited versions to a directory. " +
     "Read-only against the Photos library BY DEFAULT: the write tools (create-album, " +
     "add-to-album, remove-from-album, set-photo-metadata, set-keywords, set-photo-date, " +
-    "import-photos) only work when the user opts in with " +
+    "set-location, import-photos) only work when the user opts in with " +
     "APPLE_PHOTOS_MCP_ENABLE_WRITES=1, and can never delete photos. Read tools also " +
     "return structuredContent (typed JSON) alongside the text.",
 });
@@ -862,8 +862,8 @@ registerTool(
 // closed every call returns a clear how-to-enable error. The gate is enforced
 // in PhotosManager before anything spawns, and again inside the Python
 // sidecar. None of these tools can delete a photo from the library
-// (import-photos only ADDS; set-photo-date rewrites library metadata with a
-// dry-run default and a before/after echo for reverts).
+// (import-photos only ADDS; set-photo-date and set-location rewrite library
+// metadata with a dry-run default and a before/after echo for reverts).
 // ---------------------------------------------------------------------------
 
 /** Every write tool result's album projection. */
@@ -1147,6 +1147,97 @@ registerTool(
     ];
     return successResponse(lines.join("\n"), { ...result });
   }, "set-photo-date")
+);
+
+// --- set-location ---
+const locationOutput = z
+  .object({ latitude: z.number().nullable(), longitude: z.number().nullable() })
+  .passthrough();
+
+const formatLocation = (loc: { latitude: number | null; longitude: number | null }): string =>
+  loc.latitude === null || loc.longitude === null ? "(none)" : `${loc.latitude}, ${loc.longitude}`;
+
+registerTool(
+  "set-location",
+  {
+    description:
+      "Use when: photos have no GPS location or the wrong one and you know where they were taken — camera shots without GPS, a phone's mislocated Wi-Fi fix, scans of old prints, or copying a location from a sibling photo (get-photo shows its latitude/longitude). Sets the SAME latitude/longitude on 1–100 photos at once, or removes the location with clear=true. DRY RUN BY DEFAULT: with dryRun omitted (or true) it only reports each photo's current and would-be location — preview first, then re-run with dryRun=false to write.\n" +
+      "Returns: latitude/longitude (the requested point; null when clearing), cleared, applied, dryRun, updatedCount, photos (per UUID: before and after {latitude, longitude} — null/null means no location), notFound (requested UUIDs that don't exist), and failed (per-UUID write errors; the rest are still written). Revert by re-running with each photo's echoed before values (or clear=true where before was null).\n" +
+      "Do not use when: you want to find photos by location — use query (place / near); or you expect place names to appear immediately — Photos reverse-geocodes new coordinates on its own schedule; or you expect the file's EXIF to change — this edits the Photos library location only.\n" +
+      "Safety: WRITE tool — disabled unless APPLE_PHOTOS_MCP_ENABLE_WRITES=1 (run doctor to check). Rewrites the location in the Photos LIBRARY DATABASE only — the same operation as Photos.app's 'Adjust Location'; the original file's EXIF is never modified. Nothing is written unless dryRun=false is passed explicitly, and before/after are always echoed so any change can be reverted. Targets are validated to exist first. Max 100 UUIDs per call. Drives Photos.app via AppleScript (requires macOS Automation permission). Writes target the library currently open in Photos.app.",
+    inputSchema: {
+      uuid: z
+        .array(uuidSchema)
+        .min(1)
+        .max(100)
+        .describe("Photo UUID(s) to set the location on (1–100, as returned by query)"),
+      latitude: z
+        .number()
+        .min(-90)
+        .max(90)
+        .optional()
+        .describe(
+          "Latitude in decimal degrees, WGS84 (-90..90; south is negative). Required " +
+            "together with longitude unless clear=true"
+        ),
+      longitude: z
+        .number()
+        .min(-180)
+        .max(180)
+        .optional()
+        .describe(
+          "Longitude in decimal degrees, WGS84 (-180..180; west is negative). Required " +
+            "together with latitude unless clear=true"
+        ),
+      clear: z
+        .boolean()
+        .optional()
+        .describe("true = REMOVE the location from the photos instead of setting one"),
+      dryRun: z
+        .boolean()
+        .default(true)
+        .describe(
+          "Default TRUE: preview the before/after locations without writing anything. " +
+            "Pass false to actually write"
+        ),
+    },
+    outputSchema: {
+      latitude: z.number().nullable().optional(),
+      longitude: z.number().nullable().optional(),
+      cleared: z.boolean().optional(),
+      applied: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      updatedCount: z.number().optional(),
+      photos: z
+        .array(
+          z
+            .object({ uuid: z.string(), before: locationOutput, after: locationOutput })
+            .passthrough()
+        )
+        .optional(),
+      notFound: z.array(z.string()).optional(),
+      failed: z.array(z.object({ uuid: z.string(), error: z.string() }).passthrough()).optional(),
+    },
+  },
+  withErrorHandling(async ({ uuid, latitude, longitude, clear, dryRun }) => {
+    const result = await manager.setLocation(uuid, { latitude, longitude, clear, dryRun });
+    const target = result.cleared ? "clear location" : `${result.latitude}, ${result.longitude}`;
+    const lines = [
+      result.dryRun
+        ? `DRY RUN — nothing written (re-run with dryRun=false to apply). Target: ${target}`
+        : `Location updated on ${result.updatedCount} photo(s). Target: ${target}`,
+    ];
+    for (const p of result.photos) {
+      lines.push(`  ${p.uuid}: ${formatLocation(p.before)} → ${formatLocation(p.after)}`);
+    }
+    if (result.notFound.length) {
+      lines.push(`Not found: ${result.notFound.join(", ")}`);
+    }
+    for (const f of result.failed) {
+      lines.push(`FAILED ${f.uuid}: ${f.error}`);
+    }
+    return successResponse(lines.join("\n"), { ...result });
+  }, "set-location")
 );
 
 // --- import-photos ---

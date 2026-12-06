@@ -14,7 +14,8 @@ and out of the box neither does anything else — the only disk writes are
 `export`'s **copies of files to a destination directory you choose**. Since
 2.0.0 a set of **write tools** exists (`create-album`, `add-to-album`,
 `remove-from-album`, `set-photo-metadata`, `set-keywords`, and since 2.1.0
-`set-photo-date`, `import-photos`), but every one of them is refused unless
+`set-photo-date`, `import-photos`, and later `set-location`), but every one
+of them is refused unless
 the user has set `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` — see the README's
 [Write tools (opt-in)](../README.md#write-tools-opt-in) section for the gate,
 the setup, and the safety design.
@@ -60,7 +61,9 @@ album, one per interrupted attempt; (4) Photos is launched if it isn't running, 
 write can be slow; (5) `set-photo-date` rewrites the **Photos library date
 only** — the same thing Photos.app's *Adjust Date & Time* does — the file's
 EXIF is never modified, so an exported original still carries its old EXIF
-timestamps; (6) with `import-photos`' default duplicate check, importing a
+timestamps, and likewise `set-location` rewrites the **Photos library
+location only** (like *Adjust Location*), leaving the file's EXIF GPS as it
+was; (6) with `import-photos`' default duplicate check, importing a
 duplicate makes Photos.app show a **blocking dialog** a human must answer.
 
 **What to do:** Run `doctor` first — its `writes` check reports the gate state
@@ -68,8 +71,8 @@ and backend readiness. Grant the Automation prompt once from a GUI session.
 After a `remove-from-album`, use the returned `album.uuid` (or the album name)
 for follow-up calls; if one was interrupted, delete any leftover
 `apple-photos-mcp-tmp-…` album in Photos.app (or, if the original vanished,
-rename the scratch album back). Preview date fixes with `set-photo-date`'s
-default dry run before applying.
+rename the scratch album back). Preview date and location fixes with
+`set-photo-date`'s and `set-location`'s default dry runs before applying.
 
 ## `get-selected-photos` needs a live GUI selection
 
