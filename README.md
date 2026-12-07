@@ -182,9 +182,10 @@ Auto-setup needs Python 3, `pip`, and network access. If any are missing — or 
 | **Set Metadata** | `set-photo-metadata` sets title / description / favorite, echoing before/after values so changes can be reverted |
 | **Set Keywords** | `set-keywords` adds/removes keywords with **union semantics** — existing keywords you don't mention are always preserved |
 | **Set Date** | `set-photo-date` fixes a photo's date/time (absolute or shifted by seconds) — **dry run by default**, with before/after echoed for reverts; Photos-library date only, EXIF untouched |
+| **Set Location** | `set-location` sets (or clears) the GPS location of up to 100 photos at once — **dry run by default**, with per-photo before/after echoed for reverts; Photos-library location only, EXIF untouched |
 | **Import** | `import-photos` brings files into the library (optionally into an existing album) — add-only, with source paths validated against the same allowlist as export |
 
-All seven are **disabled unless `APPLE_PHOTOS_MCP_ENABLE_WRITES=1`** — see [Write tools (opt-in)](#write-tools-opt-in). None of them can delete a photo.
+All eight are **disabled unless `APPLE_PHOTOS_MCP_ENABLE_WRITES=1`** — see [Write tools (opt-in)](#write-tools-opt-in). None of them can delete a photo.
 
 ### Diagnostics
 
@@ -206,7 +207,7 @@ package common workflows: `find-photos`, `export-photos`, `photo-summary`.
 
 ## Write tools (opt-in)
 
-**The server is read-only by default — nothing changes for existing users.** Version 2.0.0 added five tools that can modify the Photos library (`create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`), and 2.1.0 adds two more (`set-photo-date`, `import-photos`) behind the same gate. Every one of them is refused with a clear error until you opt in:
+**The server is read-only by default — nothing changes for existing users.** Version 2.0.0 added five tools that can modify the Photos library (`create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`), 2.1.0 added two more (`set-photo-date`, `import-photos`), and `set-location` joined them later, all behind the same gate. Every one of them is refused with a clear error until you opt in:
 
 **Enable via environment variable** (e.g. in your MCP server config's `env` block, where the host honors it):
 
@@ -230,8 +231,8 @@ The write tools stay **registered** even while disabled (MCP clients cache the t
 
 - **No deletion, ever.** There is deliberately no tool that deletes a photo, an album, or a folder. `remove-from-album` changes album *membership* only — the photos stay in All Photos and every other album. For actual deletion, quarantine photos into an album (the [dedupe pattern](#duplicate-cleanup)) and delete inside Photos.app, where Recently Deleted gives you a 30-day safety net. The same no-delete rule cuts the other way for `import-photos`: an import **cannot be programmatically undone** (Photos' AppleScript has no photo-delete verb), so removing a mistaken import is a by-hand operation in Photos.app.
 - **Explicit targets only.** Every write takes explicit UUIDs, names, or file paths — there are no wildcard/all-photos operations, and every target is validated to exist before anything is modified (unknown UUIDs come back as clear errors or per-UUID `notFound` lists; import source paths must exist under the same allowlist roots as export).
-- **Bounded batches.** Album operations accept at most 100 UUIDs per call; imports at most 50 files.
-- **Reversible by design.** Metadata writes echo before/after values so an agent can revert; `set-keywords` uses union semantics (read-merge-write) so keywords you don't mention are never clobbered; album adds are idempotent; `set-photo-date` is a **dry run by default** — it writes nothing until you pass `dryRun: false`, and always echoes before/after so an applied change can be reverted.
+- **Bounded batches.** Album operations and `set-location` accept at most 100 UUIDs per call; imports at most 50 files.
+- **Reversible by design.** Metadata writes echo before/after values so an agent can revert; `set-keywords` uses union semantics (read-merge-write) so keywords you don't mention are never clobbered; album adds are idempotent; `set-photo-date` and `set-location` are **dry runs by default** — they write nothing until you pass `dryRun: false`, and always echo before/after so an applied change can be reverted.
 - **The mechanism:** writes drive **Photos.app via AppleScript** (the [photoscript](https://github.com/RhetTbull/photoscript) library). Photos is launched if it isn't running, and macOS asks for **Automation permission** for the host app with a one-time system prompt on the first write. Writes always target the library **currently open in Photos.app** (normally the system library) — the `library` parameter of the read tools does not apply. (Reads, by contrast, go through osxphotos straight to the Photos database — fast and prompt-free. Why writes *can't* use that same path — and why osxphotos/PhotoKit aren't an escape from AppleScript — is spelled out in [docs/WRITE-BACKEND.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/WRITE-BACKEND.md).)
 - **One quirk to know:** Photos' AppleScript dictionary has no "remove from album" verb, so `remove-from-album` **rebuilds the album** (same name, remaining photos): the album's UUID changes (the response reports old and new) and any custom manual sort order is lost.
 
@@ -642,6 +643,22 @@ Fix a photo's date/time — set an absolute date or shift by a number of seconds
 
 **Returns:** `uuid`, `before`, `after` (the would-be date on a dry run), `shiftSeconds` (the effective delta), `applied`, and `dryRun`. Revert an applied change by re-running with `date` = the echoed `before` and `dryRun: false`.
 
+#### `set-location`
+
+Set the GPS location of one or more photos — the same latitude/longitude on every photo in the call — or remove it with `clear: true`. **Dry run by default**: nothing is written until you pass `dryRun: false`. This rewrites the location in the Photos **library database** only (the same thing Photos.app's *Adjust Location* does) — the file's EXIF is never modified. Photos fills in place names for the new coordinates on its own schedule.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `uuid` | string[] | Yes | 1–100 photo UUIDs |
+| `latitude` | number | * | Decimal degrees, WGS84 (`-90`..`90`; south is negative) |
+| `longitude` | number | * | Decimal degrees, WGS84 (`-180`..`180`; west is negative) |
+| `clear` | boolean | * | `true` removes the location instead of setting one |
+| `dryRun` | boolean | No | **Default `true`** — preview each photo's before/after location without writing. Pass `false` to apply |
+
+\* Pass both `latitude` and `longitude`, or `clear: true` — not both.
+
+**Returns:** `latitude` / `longitude` (the requested point; `null` when clearing), `cleared`, `applied`, `dryRun`, `updatedCount`, `photos` (per UUID: `before` and `after`, each `{latitude, longitude}`; `null`/`null` = no location), `notFound`, and `failed` (per-UUID write errors; the other photos are still written). Revert by re-running with each photo's echoed `before` (or `clear: true` where it was `null`).
+
 #### `import-photos`
 
 Import image/video files from disk into the Photos library, optionally straight into an **existing** album. Add-only: nothing is modified or deleted, and source files stay where they are (Photos copies them in).
@@ -757,6 +774,23 @@ AI: [calls set-photo-date uuid=... date="2026-05-14T06:32:00" dryRun=false]
 ```
 
 Whole batches with the same clock offset shift with `shiftSeconds` instead of an absolute `date`. Only the Photos-library date changes — the file's EXIF is untouched (same as Photos.app's *Adjust Date & Time*).
+
+### Adding Locations to Photos Without GPS (write tools — dry-run first)
+
+```
+User: "My camera has no GPS. Put this beach set at the pier — same spot as
+       the phone photo I took that afternoon."
+AI: [calls get-photo uuid=<phone photo>]          → latitude 36.9615, longitude -122.0240
+AI: [calls query fromDate=... toDate=... keyword=["beach"]] → 18 camera UUIDs
+AI: [calls set-location uuid=[...] latitude=36.9615 longitude=-122.0240]   (dryRun defaults to TRUE)
+    "Preview: 18 photos, all currently without a location. Apply?"
+User: "Yes"
+AI: [calls set-location uuid=[...] latitude=36.9615 longitude=-122.0240 dryRun=false]
+    "Done — 18 photos now carry the pier's location. The previous values were echoed,
+     so I can revert if needed."
+```
+
+Only the Photos-library location changes — the file's EXIF is untouched (same as Photos.app's *Adjust Location*).
 
 ### Acting on the Photos.app Selection
 
@@ -889,9 +923,9 @@ All configuration is optional — the server works out of the box.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `APPLE_PHOTOS_MCP_ENABLE_WRITES` | unset (**read-only**) | Set to `1` to enable the [write tools](#write-tools-opt-in) (`create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, `import-photos`). Until then every write tool returns a clear opt-in error and the server cannot modify the library. Restart the server after changing it. |
+| `APPLE_PHOTOS_MCP_ENABLE_WRITES` | unset (**read-only**) | Set to `1` to enable the [write tools](#write-tools-opt-in) (`create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, `set-location`, `import-photos`). Until then every write tool returns a clear opt-in error and the server cannot modify the library. Restart the server after changing it. |
 | `APPLE_PHOTOS_MCP_MAX_BUFFER` | `104857600` (100 MB) | Max bytes captured from the Python sidecar's stdout. Raise it if a very large library/query is truncated; lower it to cap memory. |
-| `APPLE_PHOTOS_MCP_TIMEOUT` | `60000` (60 s) | Default per-command timeout, in milliseconds, for the Python sidecar. The first (cold) call parses the whole Photos database, and on very large libraries (100k+ photos) that load alone can exceed 60 s — raise this if tools report "Operation timed out". **It sets only the DEFAULT budget** — it applies to `query`, `get-photo`, `get-photos`, `get-thumbnail`, `library-info`, `list-albums`, `list-folders`, `list-keywords`, `list-persons` and `health-check`, and is ignored by every tool that carries a fixed budget: `get-selected-photos` 2 min; `find-duplicates`, `create-album`, `add-to-album`, `set-photo-metadata`, `set-keywords` and `set-photo-date` 5 min; `remove-from-album` and `import-photos` 10 min; `export` 30 min. Those budgets are not configurable — a timeout on one of them says so instead of pointing here. |
+| `APPLE_PHOTOS_MCP_TIMEOUT` | `60000` (60 s) | Default per-command timeout, in milliseconds, for the Python sidecar. The first (cold) call parses the whole Photos database, and on very large libraries (100k+ photos) that load alone can exceed 60 s — raise this if tools report "Operation timed out". **It sets only the DEFAULT budget** — it applies to `query`, `get-photo`, `get-photos`, `get-thumbnail`, `library-info`, `list-albums`, `list-folders`, `list-keywords`, `list-persons` and `health-check`, and is ignored by every tool that carries a fixed budget: `get-selected-photos` 2 min; `find-duplicates`, `create-album`, `add-to-album`, `set-photo-metadata`, `set-keywords` and `set-photo-date` 5 min; `remove-from-album`, `set-location` and `import-photos` 10 min; `export` 30 min. Those budgets are not configurable — a timeout on one of them says so instead of pointing here. |
 | `APPLE_PHOTOS_MCP_STALE_WHILE_REVALIDATE` | unset (**off**) | Set to `1` to serve the previously parsed library immediately when Photos.sqlite has changed, and re-parse on a background thread instead of blocking the request. The persistent sidecar re-validates its parsed `PhotosDB` against `Photos.sqlite`'s mtime on every call, so **any** write to the library — a phone sync, an edit, Photos.app housekeeping — makes the next request pay a full re-parse; on a 15 GB library that is minutes. With this set, that request answers from the last good parse and the refresh lands behind it. The trade is freshness: a result may predate an import by one refresh cycle, and responses carry `dbStale: true` while that is the case. Peak memory roughly doubles during a refresh, since both parses are briefly resident. Worth setting only on libraries big enough for the parse to dominate. |
 | `APPLE_PHOTOS_MCP_PERSISTENT_SIDECAR` | unset (persistent mode on) | Set to `0` (or `false`) to disable the long-lived serve-mode sidecar and spawn a fresh Python process per call (pre-1.4.0 behavior). Every call then re-pays the full library parse — only useful for debugging. |
 | `APPLE_PHOTOS_MCP_SIDECAR_IDLE_MS` | `300000` (5 min) | How long the persistent sidecar may sit idle before it's killed to free memory (a resident parsed library holds hundreds of MB for large libraries). The next call transparently respawns it, re-paying the one-time parse. `0` = never kill on idle. |

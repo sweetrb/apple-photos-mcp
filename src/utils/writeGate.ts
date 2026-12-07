@@ -3,7 +3,8 @@
  *
  * apple-photos-mcp is read-only by default — the write tools (create-album,
  * add-to-album, remove-from-album, set-photo-metadata, set-keywords from
- * 2.0.0; set-photo-date and import-photos from 2.1.0) only work when
+ * 2.0.0; set-photo-date and import-photos from 2.1.0; set-location later) only
+ * work when
  * APPLE_PHOTOS_MCP_ENABLE_WRITES is set to a truthy value ("1"/"true"/anything
  * but ""/"0"/"false"), via the environment or the config.json file the server
  * loads at startup (services/fileConfig).

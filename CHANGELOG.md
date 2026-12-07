@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-06
+### Added
+- **`set-location` write tool** — sets the GPS location (latitude/longitude, decimal degrees) of 1–100 photos in one call, or removes it with `clear: true`. Same contract as `set-photo-date`: gated behind `APPLE_PHOTOS_MCP_ENABLE_WRITES`, **dry run by default** (`dryRun: false` writes), per-photo before/after echoed for reverts, unknown UUIDs reported in `notFound` and per-photo write errors in `failed` without aborting the batch. Goes through photoscript's `Photo.location` setter (AppleScript `set location of media item`), the same operation as Photos.app's *Adjust Location*; the file's EXIF is untouched. 10-minute sidecar budget.
+
 ## [2.1.31] - 2026-12-06
 ### Security
 - **`cross-spawn` override floor added at `>=7.1.2 <8`** for GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh (high) and GHSA-w3gc-668g-rf8f (high), all fixed in 7.1.1; the tree was on 7.0.6. Floored at 7.1.2 (published 2026-11-29, past the 7-day `minimumReleaseAge` soak, no carve-out) and capped below the next major. Reached through `@modelcontextprotocol/sdk` (runtime scope, the SDK's stdio client transport — not imported by this server, so absent from the shipped bundle) and through `eslint` (dev).

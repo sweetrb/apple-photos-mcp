@@ -7,11 +7,12 @@ description: Use this skill when the user wants to query, view, organize, or exp
 
 This skill enables you to query, organize, and export photos from the macOS Apple Photos library using natural language. It is backed by the [osxphotos](https://github.com/RhetTbull/osxphotos) Python library and operates **read-only by default** — no modifications are made to the library itself, but exports write files to disk.
 
-**Write tools exist but are gated:** `create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, and `import-photos` only work when the user has set `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (in the server env or in `~/Library/Application Support/apple-photos-mcp/config.json`, then restarted the server). **Check `doctor` first** when a task needs writes — its `writes` check reports the gate state; a gated call returns the opt-in recipe to relay to the user. Even with writes enabled, **no tool can delete photos** (quarantine into an album; the user deletes in Photos.app).
+**Write tools exist but are gated:** `create-album`, `add-to-album`, `remove-from-album`, `set-photo-metadata`, `set-keywords`, `set-photo-date`, `set-location`, and `import-photos` only work when the user has set `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (in the server env or in `~/Library/Application Support/apple-photos-mcp/config.json`, then restarted the server). **Check `doctor` first** when a task needs writes — its `writes` check reports the gate state; a gated call returns the opt-in recipe to relay to the user. Even with writes enabled, **no tool can delete photos** (quarantine into an album; the user deletes in Photos.app).
 
 ## When to Use This Skill
 
 Use this skill when the user:
+
 - Wants to find photos by date, import date ("what did I import this week?"), album, keyword, person, ML label, place, GPS radius ("near the cabin"), year, file size, media type (screenshots, selfies, panoramas, bursts, …), aesthetic score ("the good ones"), OCR-detected text ("photos of receipts"), or favorite/hidden flags
 - Wants to SEE a photo ("show me…", "which one is better?") — get-thumbnail returns viewable images inline
 - Asks about duplicate photos in their library
@@ -27,33 +28,35 @@ Use this skill when the user:
 
 ## Available Tools
 
-| Tool | Purpose |
-|------|---------|
-| `health-check` | Verify osxphotos is installed and the library can be opened |
-| `doctor` | Full diagnostic — six checks: Python interpreter version, osxphotos install, sidecar mode (persistent vs one-shot), write-tools gate, library readability, and Full Disk Access (ok/warn/fail with advice) |
-| `library-info` | High-level stats: counts of photos, movies, albums, folders, keywords, persons |
-| `query` | Search the library with combinable filters (dates, import dates, albums, keywords, persons, labels, places, GPS radius `near`, years, sizes, media types, aesthetic `minScore`, OCR `detectedText`); `newestFirst` for the N most recent; returns photo summaries with UUIDs |
-| `get-photo` | Full metadata for one photo by UUID (location, dimensions, EXIF camera data, ML score/detected text, shared-album social data, type flags; `burstPhotos=true` adds burst siblings) |
-| `get-photos` | Full metadata for up to 50 UUIDs in ONE batched call |
-| `get-selected-photos` | The photos currently selected in the Photos.app window ("act on these") — errors, never launches Photos, when it isn't running or nothing is selected |
-| `get-thumbnail` | The photo itself as an inline viewable image (from Photos' pre-generated derivatives; `minSize` px, default 360) |
-| `find-duplicates` | Groups of exact duplicates via Photos' own fingerprint detection |
-| `list-albums` | All albums with their folder paths and photo counts |
-| `list-folders` | All folders with parent and album/subfolder counts |
-| `list-keywords` | Keywords sorted by usage count (with optional top-N limit) |
-| `list-persons` | People detected by face recognition, sorted by photo count |
-| `export` | Export one or more photos by UUID to a destination directory |
-| `create-album` | *(write, gated)* Create an album, optionally nested in a folder path; idempotent (existing album returned, not duplicated) |
-| `add-to-album` | *(write, gated)* File photos into an album by UUID (1–100); idempotent, reports added/alreadyPresent/notFound |
-| `remove-from-album` | *(write, gated)* Remove photos from an album ONLY — never from the library; rebuilds the album (its UUID changes) |
-| `set-photo-metadata` | *(write, gated)* Set title/description/favorite; echoes before/after values for undo |
-| `set-keywords` | *(write, gated)* Add/remove keywords with union semantics — keywords you don't mention are preserved |
-| `set-photo-date` | *(write, gated)* Fix a photo's date — absolute or shift by seconds; **dry run by default** (pass `dryRun=false` to write); echoes before/after for revert; Photos-DB date only, EXIF untouched |
-| `import-photos` | *(write, gated)* Import files into the library, optionally into an existing album; add-only — imports cannot be deleted programmatically |
+| Tool                  | Purpose                                                                                                                                                                                                                                                                      |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health-check`        | Verify osxphotos is installed and the library can be opened                                                                                                                                                                                                                  |
+| `doctor`              | Full diagnostic — six checks: Python interpreter version, osxphotos install, sidecar mode (persistent vs one-shot), write-tools gate, library readability, and Full Disk Access (ok/warn/fail with advice)                                                                   |
+| `library-info`        | High-level stats: counts of photos, movies, albums, folders, keywords, persons                                                                                                                                                                                               |
+| `query`               | Search the library with combinable filters (dates, import dates, albums, keywords, persons, labels, places, GPS radius `near`, years, sizes, media types, aesthetic `minScore`, OCR `detectedText`); `newestFirst` for the N most recent; returns photo summaries with UUIDs |
+| `get-photo`           | Full metadata for one photo by UUID (location, dimensions, EXIF camera data, ML score/detected text, shared-album social data, type flags; `burstPhotos=true` adds burst siblings)                                                                                           |
+| `get-photos`          | Full metadata for up to 50 UUIDs in ONE batched call                                                                                                                                                                                                                         |
+| `get-selected-photos` | The photos currently selected in the Photos.app window ("act on these") — errors, never launches Photos, when it isn't running or nothing is selected                                                                                                                        |
+| `get-thumbnail`       | The photo itself as an inline viewable image (from Photos' pre-generated derivatives; `minSize` px, default 360)                                                                                                                                                             |
+| `find-duplicates`     | Groups of exact duplicates via Photos' own fingerprint detection                                                                                                                                                                                                             |
+| `list-albums`         | All albums with their folder paths and photo counts                                                                                                                                                                                                                          |
+| `list-folders`        | All folders with parent and album/subfolder counts                                                                                                                                                                                                                           |
+| `list-keywords`       | Keywords sorted by usage count (with optional top-N limit)                                                                                                                                                                                                                   |
+| `list-persons`        | People detected by face recognition, sorted by photo count                                                                                                                                                                                                                   |
+| `export`              | Export one or more photos by UUID to a destination directory                                                                                                                                                                                                                 |
+| `create-album`        | _(write, gated)_ Create an album, optionally nested in a folder path; idempotent (existing album returned, not duplicated)                                                                                                                                                   |
+| `add-to-album`        | _(write, gated)_ File photos into an album by UUID (1–100); idempotent, reports added/alreadyPresent/notFound                                                                                                                                                                |
+| `remove-from-album`   | _(write, gated)_ Remove photos from an album ONLY — never from the library; rebuilds the album (its UUID changes)                                                                                                                                                            |
+| `set-photo-metadata`  | _(write, gated)_ Set title/description/favorite; echoes before/after values for undo                                                                                                                                                                                         |
+| `set-keywords`        | _(write, gated)_ Add/remove keywords with union semantics — keywords you don't mention are preserved                                                                                                                                                                         |
+| `set-photo-date`      | _(write, gated)_ Fix a photo's date — absolute or shift by seconds; **dry run by default** (pass `dryRun=false` to write); echoes before/after for revert; Photos-DB date only, EXIF untouched                                                                               |
+| `set-location`        | _(write, gated)_ Set one latitude/longitude on 1–100 photos, or remove it with `clear=true`; **dry run by default** (pass `dryRun=false` to write); echoes before/after for revert; Photos-DB location only, EXIF untouched                                                  |
+| `import-photos`       | _(write, gated)_ Import files into the library, optionally into an existing album; add-only — imports cannot be deleted programmatically                                                                                                                                     |
 
 ## Usage Patterns
 
 ### Find photos
+
 ```
 User: "Find photos of Sarah from last summer"
 → query with person=["Sarah"] fromDate="2025-06-01" toDate="2025-09-01"
@@ -78,6 +81,7 @@ User: "Find the screenshot with the wifi password"
 ```
 
 ### Act on the Photos.app selection
+
 ```
 User: [selects photos in Photos.app] "Add these to the Yearbook album"
 → get-selected-photos → UUIDs → add-to-album album="Yearbook" uuid=[...]
@@ -86,6 +90,7 @@ User: [selects photos in Photos.app] "Add these to the Yearbook album"
 ```
 
 ### See photos
+
 ```
 User: "Show me the best photo from Saturday"
 → query for Saturday, then get-thumbnail on the candidates (images render inline)
@@ -95,6 +100,7 @@ User: "What does the sign in that photo say?"
 ```
 
 ### Inspect a specific photo — or a batch
+
 ```
 User: "Tell me everything about UUID ABC-123"
 → get-photo with uuid="ABC-123"
@@ -104,6 +110,7 @@ User: "Compare these 20 shots and tell me which to keep"
 ```
 
 ### Duplicates
+
 ```
 User: "Do I have duplicate photos?"
 → find-duplicates, then get-thumbnail on members to verify visually.
@@ -112,6 +119,7 @@ User: "Do I have duplicate photos?"
 ```
 
 ### Explore the library
+
 ```
 User: "What albums do I have?"
 → list-albums
@@ -121,6 +129,7 @@ User: "What are my top 20 keywords?"
 ```
 
 ### Export
+
 ```
 User: "Export the photos I just searched for to ~/Desktop/sunsets"
 → export with uuid=[...] dest="~/Desktop/sunsets"
@@ -130,6 +139,7 @@ User: "I want the edited versions, not the originals"
 ```
 
 ### Organize (write tools — gated; check doctor first)
+
 ```
 User: "File this week's imports into a Trailcam album and tag them"
 → doctor (writes check = ENABLED?)
@@ -145,6 +155,7 @@ User: "Delete the duplicate copies"
 ```
 
 ### Fix wrong dates (write tools — dry-run first)
+
 ```
 User: "This trailcam photo is stamped with the upload time; the strip says 05/14 06:32"
 → set-photo-date uuid=... date="2026-05-14T06:32:00"       (dryRun defaults TRUE — preview)
@@ -154,6 +165,7 @@ User: "This trailcam photo is stamped with the upload time; the strip says 05/14
 ```
 
 ### Import files (write tools)
+
 ```
 User: "Import these scans into the family album"
 → confirm the file list (imports CANNOT be undone programmatically)
@@ -178,7 +190,7 @@ User: "Import these scans into the family album"
 
 7. **macOS only.** The Photos library only exists on macOS.
 
-7a. **`set-photo-date` is a dry run by default** — preview, confirm the echoed before/after with the user, then re-run with `dryRun=false`. It changes the Photos-library date only (like Photos.app's Adjust Date & Time); the file's EXIF is untouched. **`import-photos` cannot be undone programmatically** (no AppleScript photo-delete verb) — confirm the file list first; sources must exist under the export allowlist roots; the target album must already exist. **`get-selected-photos`** needs Photos.app running with a visible selection and never launches Photos itself.
+7a. **`set-photo-date` and `set-location` are dry runs by default** — preview, confirm the echoed before/after with the user, then re-run with `dryRun=false`. It changes the Photos-library date only (like Photos.app's Adjust Date & Time); the file's EXIF is untouched. **`import-photos` cannot be undone programmatically** (no AppleScript photo-delete verb) — confirm the file list first; sources must exist under the export allowlist roots; the target album must already exist. **`get-selected-photos`** needs Photos.app running with a visible selection and never launches Photos itself.
 
 7b. **Writes are opt-in — never assume they're available.** If a write tool returns "Write tools are disabled", relay the recipe: set `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (env or config.json) and restart the server. `remove-from-album` removes album membership only (never deletes photos) and rebuilds the album — its UUID changes, so use the returned `album.uuid` (or the name) afterwards. `set-keywords` merges (union): keywords the user didn't mention are preserved. Writes drive Photos.app via AppleScript — the first write may pop a one-time macOS Automation prompt, and writes always target the library currently open in Photos.app.
 
@@ -186,17 +198,17 @@ User: "Import these scans into the family album"
 
 ## Error Handling
 
-| Error | Likely Cause |
-|-------|--------------|
-| "osxphotos not installed" | Auto-setup failed — run `doctor` FIRST to see why. Most often `python3` is older than 3.11 (stock macOS ships 3.9): `brew install python@3.12`, then retry the tool call (the venv rebuilds automatically) |
-| "Operation not permitted" / "unable to open database" | Full Disk Access missing — grant it to the HOST app (Claude Desktop / Terminal / iTerm / VS Code, not node), then fully quit and relaunch that app. Guide: https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/FULL-DISK-ACCESS.md |
-| "Export destination ... is outside the allowed export roots" | `dest` resolves outside the home directory, `/tmp`, `/private/tmp`, and `/Volumes` (symlinks are followed) — pick a destination under one of those roots |
-| "Library not found" | The `library` path doesn't exist or isn't a `.photoslibrary` |
-| "No photos matched the query" | Filters too narrow — relax the criteria |
-| "Photo not found: <uuid>" | Wrong UUID, or photo deleted |
-| Permission errors during export | Destination not writable, or library locked by Photos.app |
-| "Write tools are disabled — apple-photos-mcp is read-only by default" | The opt-in gate isn't set — relay: `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (env or config.json) + server restart; confirm with `doctor` |
-| "Album not found: '…'" | Wrong album name/UUID — `list-albums` for exact names, or `create-album` |
-| "Photos.app is not running..." (get-selected-photos) | The selection bridge never launches Photos — have the user open Photos and select items, then retry |
-| "No photos are selected in Photos.app..." | Nothing highlighted (or full-screen/edit view) — have the user select photos in the grid view |
-| Write fails with AppleScript `-1743` / "not authorized" | macOS Automation permission for Photos not granted to the host app — System Settings → Privacy & Security → Automation → (host app) → Photos |
+| Error                                                                 | Likely Cause                                                                                                                                                                                                                              |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "osxphotos not installed"                                             | Auto-setup failed — run `doctor` FIRST to see why. Most often `python3` is older than 3.11 (stock macOS ships 3.9): `brew install python@3.12`, then retry the tool call (the venv rebuilds automatically)                                |
+| "Operation not permitted" / "unable to open database"                 | Full Disk Access missing — grant it to the HOST app (Claude Desktop / Terminal / iTerm / VS Code, not node), then fully quit and relaunch that app. Guide: https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/FULL-DISK-ACCESS.md |
+| "Export destination ... is outside the allowed export roots"          | `dest` resolves outside the home directory, `/tmp`, `/private/tmp`, and `/Volumes` (symlinks are followed) — pick a destination under one of those roots                                                                                  |
+| "Library not found"                                                   | The `library` path doesn't exist or isn't a `.photoslibrary`                                                                                                                                                                              |
+| "No photos matched the query"                                         | Filters too narrow — relax the criteria                                                                                                                                                                                                   |
+| "Photo not found: <uuid>"                                             | Wrong UUID, or photo deleted                                                                                                                                                                                                              |
+| Permission errors during export                                       | Destination not writable, or library locked by Photos.app                                                                                                                                                                                 |
+| "Write tools are disabled — apple-photos-mcp is read-only by default" | The opt-in gate isn't set — relay: `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` (env or config.json) + server restart; confirm with `doctor`                                                                                                        |
+| "Album not found: '…'"                                                | Wrong album name/UUID — `list-albums` for exact names, or `create-album`                                                                                                                                                                  |
+| "Photos.app is not running..." (get-selected-photos)                  | The selection bridge never launches Photos — have the user open Photos and select items, then retry                                                                                                                                       |
+| "No photos are selected in Photos.app..."                             | Nothing highlighted (or full-screen/edit view) — have the user select photos in the grid view                                                                                                                                             |
+| Write fails with AppleScript `-1743` / "not authorized"               | macOS Automation permission for Photos not granted to the host app — System Settings → Privacy & Security → Automation → (host app) → Photos                                                                                              |
