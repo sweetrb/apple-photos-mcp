@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-08
+### Security
+- **`minimatch` override floor raised from `>=11.0.9 <12` to `>=11.0.10 <12`** (both the `minimatch@>=3.0.0 <4` and `minimatch@>=10.0.0 <11` entries) for GHSA-3924-r96c-gp9w (low; Dependabot alert #42). Floored at 11.0.10 (published 2026-11-30, past the 7-day `minimumReleaseAge` soak, no carve-out); 11.0.11 (2026-12-07) is still inside the soak and is not pulled. Dev-only (reached via `eslint` and `@typescript-eslint/typescript-estree`); not in the shipped bundle, which is unchanged.
+
 ## [2.2.0] - 2026-12-06
 ### Added
 - **`set-location` write tool** — sets the GPS location (latitude/longitude, decimal degrees) of 1–100 photos in one call, or removes it with `clear: true`. Same contract as `set-photo-date`: gated behind `APPLE_PHOTOS_MCP_ENABLE_WRITES`, **dry run by default** (`dryRun: false` writes), per-photo before/after echoed for reverts, unknown UUIDs reported in `notFound` and per-photo write errors in `failed` without aborting the batch. Goes through photoscript's `Photo.location` setter (AppleScript `set location of media item`), the same operation as Photos.app's *Adjust Location*; the file's EXIF is untouched. 10-minute sidecar budget.
