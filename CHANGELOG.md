@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-10
+### Changed
+- **`osxphotos` pin bumped `0.78.1` → `0.78.2`** (Dependabot #144). Sidecar verified against a real 33,262-item library on the 0.78.2 wheel: `health`, `library-info` and `query` all return clean JSON on stdout with an empty stderr.
+
 ## [2.2.1] - 2026-12-08
 ### Security
 - **`minimatch` override floor raised from `>=11.0.9 <12` to `>=11.0.10 <12`** (both the `minimatch@>=3.0.0 <4` and `minimatch@>=10.0.0 <11` entries) for GHSA-3924-r96c-gp9w (low; Dependabot alert #42). Floored at 11.0.10 (published 2026-11-30, past the 7-day `minimumReleaseAge` soak, no carve-out); 11.0.11 (2026-12-07) is still inside the soak and is not pulled. Dev-only (reached via `eslint` and `@typescript-eslint/typescript-estree`); not in the shipped bundle, which is unchanged.
