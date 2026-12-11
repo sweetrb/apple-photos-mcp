@@ -50,12 +50,13 @@ Confirm the attribution on your machine instead of guessing — stream the TCC
 log while you retry a write:
 
 ```bash
-log stream --style compact --predicate 'subsystem == "com.apple.TCC"' --info | grep -i appleevents
+/usr/bin/log stream --style compact --predicate 'subsystem == "com.apple.TCC"' --info | grep -i appleevents
 ```
 
 The `Resp:` / `responsible_path=` part names the identity that needs the grant
 (for example `…/Python.framework/Versions/3.13/Resources/Python.app/…` or a
-`node` binary).
+`node` binary). Use the full `/usr/bin/log` path: in zsh, bare `log` is a shell
+builtin and fails with "too many arguments".
 
 ## What the server does about it (2.2.3+)
 
@@ -92,15 +93,15 @@ The most dependable workaround: do write work from a session whose server is
 launched from a terminal (for example the Claude Code CLI). The prompt appears
 for the terminal app; click **OK** once. Reads keep working from any host.
 
-### 3. Trigger the prompt once for the server's own interpreter
+### 3. Trigger the prompt once for the server's own interpreter — only if the bundle can prompt
 
 When the TCC log shows the **Python interpreter** as the responsible process
 (the disclaimed-host case), the grant has to be recorded for that interpreter.
 Running the interpreter from Terminal does **not** do it — Terminal becomes the
 responsible process and gets the grant instead (useful only to prove that
-photoscript, Photos and the library are fine). Launch the interpreter's own app
-bundle through LaunchServices so it is responsible for itself and can show the
-prompt:
+photoscript, Photos and the library are fine). The idea is to launch the
+interpreter's own app bundle through LaunchServices so it is responsible for
+itself:
 
 ```bash
 PY="/path/to/apple-photos-mcp/venv/bin/python3"   # doctor's python_interpreter check prints this path
@@ -108,12 +109,26 @@ APP="$("$PY" -c 'import sys; print(sys.base_prefix + "/Resources/Python.app")')"
 open -W -a "$APP" --args "$(dirname "$PY")/../../src/utils/photos_reader.py" automation-status --request
 ```
 
-`automation-status --request` sends nothing but the consent request (it is
-stdlib-only, so it runs without the venv). Click **OK** on the
-*"Python wants to control Photos"* prompt, then re-run `doctor` from the host —
-its `automation` check should read `ok`. This applies to framework builds of
-Python (python.org and Homebrew both are); if your interpreter has no
-`Resources/Python.app`, or the TCC log names `node` rather than Python, use fix 2.
+⚠️ **This does not work with the python.org framework `Python.app`** (verified
+on 3.13.2 per #147, and 3.14 here). Attribution is correct (`org.python.python` is responsible for
+itself), but `tccd` refuses to prompt for any client whose `Info.plist` lacks
+`NSAppleEventsUsageDescription`, and that bundle has none:
+
+```
+tccd: Refusing TCCAccessRequestIndirect for service kTCCServiceAppleEvents and client …/Python.app[0] without NSAppleEventsUsageDescription key
+```
+
+The command then prints `"status": "not-determined", "requestCode": -1743` and
+**no dialog appears**. The plist can't be edited without breaking the bundle's
+code signature. Check whether your interpreter's bundle can prompt at all:
+
+```bash
+/usr/libexec/PlistBuddy -c 'Print :NSAppleEventsUsageDescription' "$("$PY" -c 'import sys; print(sys.base_prefix)')/Resources/Python.app/Contents/Info.plist"
+```
+
+If that prints an error, the bundle cannot receive the grant — use fix 2. A
+bundled wrapper app that carries the key is the real fix and is tracked
+upstream; until then, run writes from a terminal-launched host.
 
 ### 4. Start over after a "Don't Allow"
 
