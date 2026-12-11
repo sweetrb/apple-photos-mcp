@@ -46,9 +46,11 @@ validates every source path first and defaults to Photos' duplicate check.
 ## Write-tool caveats (when the gate is enabled)
 
 **Why:** Writes drive **Photos.app via AppleScript** (photoscript), which has
-real constraints: (1) macOS requires **Automation permission** for the host
-app — a one-time system prompt on the first write, which can't be granted
-headlessly; (2) AppleScript talks to whatever library Photos.app has **open**,
+real constraints: (1) macOS requires **Automation permission** to send Apple
+Events to Photos — a one-time system prompt on the first write, which can't be
+granted headlessly, and which hosts that launch the server as a disclaimed
+background process (the Claude desktop app) can't show at all (see
+[AUTOMATION-PERMISSION.md](./AUTOMATION-PERMISSION.md)); (2) AppleScript talks to whatever library Photos.app has **open**,
 so writes always target that library (normally the system one) — the read
 tools' `library` parameter does not apply; (3) Photos' AppleScript dictionary
 has **no remove-from-album verb**, so `remove-from-album` rebuilds the album
@@ -67,7 +69,10 @@ was; (6) with `import-photos`' default duplicate check, importing a
 duplicate makes Photos.app show a **blocking dialog** a human must answer.
 
 **What to do:** Run `doctor` first — its `writes` check reports the gate state
-and backend readiness. Grant the Automation prompt once from a GUI session.
+and backend readiness, and its `automation` check whether macOS will let the
+server drive Photos. Grant the Automation prompt once from a GUI session (or
+follow [AUTOMATION-PERMISSION.md](./AUTOMATION-PERMISSION.md) under Claude
+desktop).
 After a `remove-from-album`, use the returned `album.uuid` (or the album name)
 for follow-up calls; if one was interrupted, delete any leftover
 `apple-photos-mcp-tmp-…` album in Photos.app (or, if the original vanished,

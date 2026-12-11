@@ -95,6 +95,11 @@ class Photo:
 
     @keywords.setter
     def keywords(self, value):
+        if self._rec().get("failKeywords"):
+            # Simulates photoscript's AppleScriptError text verbatim, e.g.
+            # "run_script 'photoSetKeywords' failed: Not authorized to send
+            # Apple events to Photos. (-1743) app='Photos'".
+            raise RuntimeError(self._rec()["failKeywords"])
         self._rec()["keywords"] = list(value)
         _log({"op": "set_keywords", "uuid": self._uuid, "value": list(value)})
 

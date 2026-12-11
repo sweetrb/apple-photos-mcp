@@ -34,6 +34,11 @@ below).
 - **[docs/QUERY-GUIDE.md](./docs/QUERY-GUIDE.md)** — `query` filter syntax in
   detail: accepted date forms, AND/OR combination semantics, exact-vs-substring
   matching, result ordering, and what is *not* filterable.
+- **[docs/AUTOMATION-PERMISSION.md](./docs/AUTOMATION-PERMISSION.md)** — macOS
+  Automation (Apple Events → Photos) permission for the write tools: why hosts
+  that disclaim the server (Claude desktop) can't show the consent prompt, the
+  `doctor` `automation` check, and the workarounds. Read when a write fails with
+  an Automation error.
 - **[docs/WRITE-BACKEND.md](./docs/WRITE-BACKEND.md)** — why reads use osxphotos
   (direct DB) and writes use photoscript/AppleScript, and why that split can't be
   collapsed (no safe DB writes; osxphotos's own writes *are* AppleScript; PhotoKit
@@ -62,7 +67,8 @@ present + library openable). When something is actually broken, reach for
 **`doctor`**: it's the richest diagnostic, checking the Python interpreter
 (path + version — warns below the required 3.11), osxphotos install, the
 sidecar execution mode (persistent vs one-shot fallback), the write-tools gate
-(enabled/disabled + backend readiness), library readability, and Full Disk
+(enabled/disabled + backend readiness), macOS Automation permission for Photos
+(writes enabled only), library readability, and Full Disk
 Access separately and reporting each as ok / warn / fail with an actionable
 message — so it pinpoints *which* of the first-run requirements is missing.
 
@@ -196,7 +202,13 @@ Rules that keep writes safe and predictable:
 - **Writes target the library currently open in Photos.app** (normally the
   system library); the `library` parameter applies to read tools only. Writes
   launch Photos.app if needed and require macOS **Automation** permission —
-  the first write may pop a one-time system prompt.
+  the first write may pop a one-time system prompt. Under hosts that launch the
+  server as a disclaimed background process (the Claude desktop app) that
+  prompt **cannot appear**: writes then fail fast with "macOS denied / has not
+  granted Automation access to Photos …". That is a permission problem, not a
+  bad UUID — don't re-query or retry; check `doctor`'s `automation` check and
+  relay the workaround from
+  [docs/AUTOMATION-PERMISSION.md](./docs/AUTOMATION-PERMISSION.md).
 
 ## Conventions and behaviors to know
 
@@ -257,7 +269,7 @@ Rules that keep writes safe and predictable:
 | Tool | Purpose |
 |------|---------|
 | `health-check` | Verify osxphotos is installed and the library opens (while another operation is running it answers immediately with a liveness summary instead of queueing behind it) |
-| `doctor` | Full setup diagnostic — Python interpreter version, osxphotos install, sidecar mode (persistent vs one-shot), write-tools gate, library readability, and Full Disk Access, each ok/warn/fail with advice (richer than `health-check`) |
+| `doctor` | Full setup diagnostic — Python interpreter version, osxphotos install, sidecar mode (persistent vs one-shot), write-tools gate, Automation permission for Photos (writes enabled only), library readability, and Full Disk Access, each ok/warn/fail with advice (richer than `health-check`) |
 | `library-info` | High-level counts (photos, movies, albums, folders, keywords, persons) |
 | `query` | Find photos by taken/import date, album, keyword, person, ML label, place, GPS radius (`near`), folder, year, size, media type, aesthetic score (`minScore`), OCR text (`detectedText`), or flags → returns UUIDs (`newestFirst` for the N most recent) |
 | `get-photo` | Full metadata for one photo by UUID (incl. EXIF camera data, ML `score`/`detectedText`, shared-album social data; `burstPhotos: true` adds burst siblings) |
@@ -292,7 +304,7 @@ Rules that keep writes safe and predictable:
 | Export skipped: "UUID not found (deleted or in trash)" | Stale UUID — photo deleted or moved to Recently Deleted since the query | Re-run `query` to get current UUIDs |
 | "Write tools are disabled — apple-photos-mcp is read-only by default" | The `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` opt-in isn't set | Relay the opt-in recipe (env or config.json + server restart); confirm with `doctor`'s `writes` check |
 | "Album not found: '…'" | Wrong album name/UUID, or the album lives in a different library than the one open in Photos.app | `list-albums` for exact names; `create-album` to create it |
-| Write fails with AppleScript error `-1743` / "not authorized" | macOS Automation permission for Photos not granted (or denied) to the host app | Re-enable under System Settings → Privacy & Security → Automation → (host app) → Photos; first write from a GUI session triggers the one-time prompt |
+| "macOS denied / has not granted Automation access to Photos …" (or AppleScript `-1743`) | macOS Automation permission for Photos denied or never granted — under the Claude desktop app the consent prompt can't be shown at all | NOT a missing photo — don't retry. Relay the fix: System Settings → Privacy & Security → Automation → enable Photos for the named process; if no entry exists, the workarounds in [docs/AUTOMATION-PERMISSION.md](./docs/AUTOMATION-PERMISSION.md). `doctor`'s `automation` check confirms |
 | "Operation timed out after 60000ms" | Very large library — the first (cold) call after startup, an idle period, or a library change parses the whole Photos DB | Set `APPLE_PHOTOS_MCP_TIMEOUT` (ms) higher; warm calls are then fast |
 | "…timed out … This tool's timeout is fixed at *N*ms" | A tool that carries its OWN budget hit it: `get-selected-photos` 2 min, `find-duplicates` 5 min, the write tools 5 min (`remove-from-album` and `import-photos` 10 min), `export` 30 min | `APPLE_PHOTOS_MCP_TIMEOUT` does **not** apply to these — shrink the request (fewer UUIDs, smaller batch, lower `limit`) and retry |
 | "Export destination ... is outside the allowed export roots" | `dest` resolves outside home, `/tmp`, `/private/tmp`, and `/Volumes` (symlinks are followed) | Pick a destination under one of those roots |

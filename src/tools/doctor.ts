@@ -5,7 +5,9 @@
  * sidecar execution mode (persistent serve process vs one-shot fallback, with
  * the last respawn), the write-tools gate (read-only by default; reports how
  * to opt in, and whether the photoscript backend looks usable when enabled),
- * Photos library reachability, and Full Disk Access (required for the host
+ * macOS Automation permission for Photos (only when writes are enabled; a
+ * non-prompting AEDeterminePermissionToAutomateTarget probe), Photos library
+ * reachability, and Full Disk Access (required for the host
  * process to read the library) — each reported as ok / warn / fail with an
  * actionable message.
  *
@@ -14,13 +16,19 @@
 import { existsSync } from "node:fs";
 import type { PhotosManager } from "../services/photosManager.js";
 import {
+  checkAutomation,
   checkDependencies,
   checkPhotoscript,
   getPythonInfo,
   getSidecarInfo,
   sidecarBusy,
 } from "../utils/python.js";
-import { FDA_REMEDIATION, TROUBLESHOOTING_URL, WRITE_TOOLS_URL } from "../utils/docsUrls.js";
+import {
+  AUTOMATION_GUIDE_URL,
+  FDA_REMEDIATION,
+  TROUBLESHOOTING_URL,
+  WRITE_TOOLS_URL,
+} from "../utils/docsUrls.js";
 import { looksLikePermissionError } from "../utils/permissionErrors.js";
 import { writesEnabled, WRITES_ENV } from "../utils/writeGate.js";
 
@@ -149,9 +157,8 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
   // 4. Write-tools gate. Disabled is the healthy default (read-only server) —
   //    reported ok with the opt-in recipe. When ENABLED, verify the parts that
   //    can be checked without side effects: photoscript importable and
-  //    Photos.app present. macOS Automation permission is deliberately NOT
-  //    probed — any AppleScript sent to Photos would launch it and/or trigger
-  //    the TCC prompt, so doctor only explains that the first write prompts.
+  //    Photos.app present. macOS Automation permission is its own check (4b),
+  //    probed WITHOUT sending an Apple Event (no prompt, no Photos launch).
   try {
     if (!writesEnabled()) {
       checks.push({
@@ -176,8 +183,7 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
           `photos). ` +
           `${ps.message}; Photos.app ${photosAppPresent ? "present" : `NOT found at ${PHOTOS_APP_PATH}`}. ` +
           `Writes drive Photos.app via AppleScript and need macOS Automation permission ` +
-          `for the host app — macOS asks via a one-time prompt on the first write ` +
-          `(not verifiable here without triggering that prompt).`,
+          `for Photos — see the automation check.`,
       });
     }
   } catch (e) {
@@ -186,6 +192,17 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
       status: "warn",
       detail: `could not determine the write-tools state: ${String(e)}`,
     });
+  }
+
+  // 4b. macOS Automation (Apple Events → Photos) permission — only meaningful
+  //     when writes are enabled. Probed with AEDeterminePermissionToAutomateTarget
+  //     (askUserIfNeeded=false): never prompts, never launches Photos, bounded
+  //     by a short timeout, ungated. Under a host that disclaims the server
+  //     (Claude desktop) the sidecar can't show the consent prompt at all, so a
+  //     missing grant is reported here instead of surfacing as a hung write or
+  //     a bogus "Photo not found" (#147).
+  if (writesEnabled()) {
+    checks.push(await automationCheck());
   }
 
   // 5. Photos library reachability. We remember whether it was a permission
@@ -252,6 +269,60 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
 
   const healthy = !checks.some((c) => c.status === "fail");
   return { healthy, checks };
+}
+
+async function automationCheck(): Promise<DoctorCheck> {
+  const name = "automation";
+  try {
+    const a = await checkAutomation();
+    const who = `for ${a.interpreter}`;
+    switch (a.status) {
+      case "granted":
+        return { name, status: "ok", detail: `Automation access to Photos granted ${who}` };
+      case "denied":
+        return {
+          name,
+          status: "fail",
+          detail:
+            `DENIED ${who} (errAEEventNotPermitted, -1743) — every write will fail. ` +
+            `Re-enable it under System Settings → Privacy & Security → Automation → ` +
+            `(this interpreter or host) → Photos. See ${AUTOMATION_GUIDE_URL}`,
+        };
+      case "not-determined":
+        return {
+          name,
+          status: "warn",
+          detail:
+            `not determined ${who} — macOS has recorded no decision, so the first ` +
+            `write asks for consent. Hosts that launch MCP servers as disclaimed ` +
+            `background processes (e.g. the Claude desktop app) cannot show that ` +
+            `prompt, and writes then fail with an Automation error. See ` +
+            `${AUTOMATION_GUIDE_URL} for how to grant it once.`,
+        };
+      case "photos-not-running":
+        return {
+          name,
+          status: "warn",
+          detail:
+            `could not check — Photos.app is not running (checking would mean ` +
+            `launching it). Open Photos and re-run doctor. See ${AUTOMATION_GUIDE_URL}`,
+        };
+      default:
+        return {
+          name,
+          status: "warn",
+          detail:
+            `could not determine Automation permission ${who} (status ${a.code ?? "unavailable"}). ` +
+            `See ${AUTOMATION_GUIDE_URL}`,
+        };
+    }
+  } catch (e) {
+    return {
+      name,
+      status: "warn",
+      detail: `could not run the Automation probe: ${String(e)}. See ${AUTOMATION_GUIDE_URL}`,
+    };
+  }
 }
 
 /** Render a DoctorReport as readable text. */

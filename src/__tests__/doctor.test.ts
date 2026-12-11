@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../utils/python.js", () => ({
+  checkAutomation: vi.fn(),
   checkDependencies: vi.fn(),
   checkPhotoscript: vi.fn(),
   getPythonInfo: vi.fn(),
@@ -10,6 +11,7 @@ vi.mock("../utils/python.js", () => ({
 
 import { runDoctor, formatDoctorReport } from "../tools/doctor.js";
 import {
+  checkAutomation,
   checkDependencies,
   checkPhotoscript,
   getPythonInfo,
@@ -21,6 +23,8 @@ import type { LibraryInfo } from "../types.js";
 
 const checkMock = vi.mocked(checkDependencies);
 const photoscriptMock = vi.mocked(checkPhotoscript);
+const automationMock = vi.mocked(checkAutomation);
+const granted = { status: "granted", code: 0, interpreter: "/repo/venv/bin/python3" };
 const pythonInfoMock = vi.mocked(getPythonInfo);
 const sidecarInfoMock = vi.mocked(getSidecarInfo);
 const busyMock = vi.mocked(sidecarBusy);
@@ -359,6 +363,8 @@ describe("runDoctor writes check", () => {
     busyMock.mockReturnValue(false);
     photoscriptMock.mockReset();
     photoscriptMock.mockResolvedValue({ ok: true, message: "photoscript 0.5.3 available" });
+    automationMock.mockReset();
+    automationMock.mockResolvedValue(granted);
     savedGate = process.env.APPLE_PHOTOS_MCP_ENABLE_WRITES;
     delete process.env.APPLE_PHOTOS_MCP_ENABLE_WRITES;
   });
@@ -379,8 +385,11 @@ describe("runDoctor writes check", () => {
     expect(writes?.detail).toContain("read-only");
     expect(writes?.detail).toContain("APPLE_PHOTOS_MCP_ENABLE_WRITES=1");
     expect(writes?.detail).toContain("#write-tools-opt-in");
-    // Disabled gate → no photoscript probe spawned at all.
+    // Disabled gate → no photoscript or Automation probe spawned at all,
+    // and no automation check in the report.
     expect(photoscriptMock).not.toHaveBeenCalled();
+    expect(automationMock).not.toHaveBeenCalled();
+    expect(report.checks.find((c) => c.name === "automation")).toBeUndefined();
     expect(report.healthy).toBe(true);
   });
 
@@ -407,6 +416,62 @@ describe("runDoctor writes check", () => {
     expect(writes?.status).toBe("fail");
     expect(writes?.detail).toContain("photoscript not installed");
     expect(report.healthy).toBe(false);
+  });
+
+  describe("automation check (#147)", () => {
+    beforeEach(() => {
+      process.env.APPLE_PHOTOS_MCP_ENABLE_WRITES = "1";
+    });
+
+    it("is ok when Automation access to Photos is granted", async () => {
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      const a = report.checks.find((c) => c.name === "automation");
+      expect(a?.status).toBe("ok");
+      expect(a?.detail).toContain("/repo/venv/bin/python3");
+      expect(report.healthy).toBe(true);
+    });
+
+    it("fails (and names -1743 + the fix) when macOS denied it", async () => {
+      automationMock.mockResolvedValue({ ...granted, status: "denied", code: -1743 });
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      const a = report.checks.find((c) => c.name === "automation");
+      expect(a?.status).toBe("fail");
+      expect(a?.detail).toContain("-1743");
+      expect(a?.detail).toContain("Privacy & Security → Automation");
+      expect(a?.detail).toContain("AUTOMATION-PERMISSION.md");
+      expect(report.healthy).toBe(false);
+    });
+
+    it("warns when no decision is recorded (the disclaimed-host case)", async () => {
+      automationMock.mockResolvedValue({ ...granted, status: "not-determined", code: -1744 });
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      const a = report.checks.find((c) => c.name === "automation");
+      expect(a?.status).toBe("warn");
+      expect(a?.detail).toMatch(/not determined/);
+      expect(a?.detail).toMatch(/cannot show that\s+prompt/);
+    });
+
+    it("warns (without launching Photos) when Photos isn't running", async () => {
+      automationMock.mockResolvedValue({ ...granted, status: "photos-not-running", code: -600 });
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      const a = report.checks.find((c) => c.name === "automation");
+      expect(a?.status).toBe("warn");
+      expect(a?.detail).toMatch(/Photos.app is not running/);
+    });
+
+    it("warns when the probe itself fails or times out — never throws", async () => {
+      automationMock.mockRejectedValue(new Error("spawn timed out"));
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      const a = report.checks.find((c) => c.name === "automation");
+      expect(a?.status).toBe("warn");
+      expect(a?.detail).toContain("spawn timed out");
+    });
+
+    it("warns on an unexpected status code", async () => {
+      automationMock.mockResolvedValue({ ...granted, status: "unknown", code: null });
+      const report = await runDoctor(fakeManager(() => healthyLibrary));
+      expect(report.checks.find((c) => c.name === "automation")?.status).toBe("warn");
+    });
   });
 
   it("still reports the writes check while a sidecar operation is in flight (light probe)", async () => {
