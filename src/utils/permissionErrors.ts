@@ -28,10 +28,26 @@
  *    one.
  */
 export function looksLikePermissionError(message: string): boolean {
+  // An Automation (Apple Events) denial also says "denied"/"permission", but
+  // Full Disk Access cannot fix it — appending FDA advice would send the user
+  // the wrong way (#147). The sidecar's message carries its own remediation.
+  if (looksLikeAutomationError(message)) return false;
   if (/not permitted|permission|full disk|denied|unable to open/i.test(message)) {
     return true;
   }
   // osxphotos "Error copying <library>/…/Photos.sqlite to <tmp>/…" — a failed
   // copy of the protected Photos database is an FDA denial in disguise.
   return /error copying\b.*photos\.sqlite/is.test(message);
+}
+
+/**
+ * Is this a macOS Automation (Apple Events → Photos) denial — the sidecar's
+ * explanatory message, or a raw AppleScript -1743 / errAEEventNotPermitted?
+ * Distinct from Full Disk Access: it is fixed under Privacy & Security →
+ * Automation, never by an FDA grant.
+ */
+export function looksLikeAutomationError(message: string): boolean {
+  return /Automation access to Photos|\(-1743\)|errAEEventNotPermitted|Not authorized to send Apple events/i.test(
+    message
+  );
 }

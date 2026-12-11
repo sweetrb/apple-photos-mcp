@@ -86,6 +86,9 @@ function startSidecar(lib: string, staleWhileRevalidate: boolean, enableWrites =
       FAKE_PHOTOSCRIPT_STATE: join(lib, "state.json"),
       FAKE_PHOTOS_LIBRARY_PATH: lib,
       FAKE_PHOTOSDB_PARSE_DELAY_S: String(PARSE_DELAY_S),
+      // Hermetic: the write pre-flight must never query the real
+      // Automation permission or launch Photos (#147).
+      APPLE_PHOTOS_MCP_FAKE_AE_STATUS: "0",
       ...(staleWhileRevalidate ? { APPLE_PHOTOS_MCP_STALE_WHILE_REVALIDATE: "1" } : {}),
       ...(enableWrites ? { APPLE_PHOTOS_MCP_ENABLE_WRITES: "1" } : {}),
     },

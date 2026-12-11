@@ -61,6 +61,8 @@ interface FakeState {
       filename?: string;
       width?: number;
       height?: number;
+      /** Make the fake's keywords setter raise this exact message. */
+      failKeywords?: string;
       /** false = photoscript sees it but the osxphotos index doesn't (yet). */
       inLibraryIndex?: boolean;
     }
@@ -98,7 +100,12 @@ interface RunResult {
 function runReader(
   args: string[],
   state: FakeState = baseState(),
-  opts: { writesEnabled?: boolean } = {}
+  opts: {
+    writesEnabled?: boolean;
+    /** APPLE_PHOTOS_MCP_FAKE_AE_STATUS (default "0" = Automation granted). */
+    aeStatus?: string;
+    env?: NodeJS.ProcessEnv;
+  } = {}
 ): RunResult {
   const dir = mkdtempSync(join(tmpdir(), "photos-writes-test-"));
   const statePath = join(dir, "state.json");
@@ -111,6 +118,9 @@ function runReader(
     PYTHONPATH: PYFAKES,
     FAKE_PHOTOSCRIPT_STATE: statePath,
     FAKE_PHOTOSCRIPT_LOG: logPath,
+    // Never let a hermetic test reach the real AEDeterminePermission API.
+    APPLE_PHOTOS_MCP_FAKE_AE_STATUS: opts.aeStatus ?? "0",
+    ...opts.env,
   };
   delete env.APPLE_PHOTOS_MCP_ENABLE_WRITES;
   if (opts.writesEnabled !== false) {
@@ -719,6 +729,180 @@ describe("photos_reader write commands (hermetic, fake photoscript)", () => {
       expect(r.json.count).toBe(1);
       expect((r.json.photos as Array<{ uuid: string }>).map((p) => p.uuid)).toEqual(["0001"]);
       expect(r.json.notFound).toEqual([{ uuid: "GHOST", filename: "fresh-import.heic" }]);
+    });
+  });
+
+  describe("macOS Automation permission (#147)", () => {
+    const AUTOMATION = /Automation access to Photos/;
+
+    it("fails fast with the real cause when macOS denied Automation — never 'Photo not found'", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-keywords", "--uuid=0001", "--add=HDR"], baseState(), {
+        aeStatus: "-1743",
+      });
+      expect(r.status).toBe(1);
+      const err = String(r.json.error);
+      expect(err).toMatch(/denied Automation access to Photos/);
+      expect(err).toContain("-1743");
+      expect(err).toContain("AUTOMATION-PERMISSION.md");
+      expect(err).not.toMatch(/Photo not found/);
+      expect(r.log.filter((e) => e.op === "set_keywords")).toEqual([]);
+    });
+
+    it("asks for consent when undecided and proceeds once granted", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-keywords", "--uuid=0002", "--add=new"], baseState(), {
+        aeStatus: "-1744,0",
+      });
+      expect(r.status).toBe(0);
+      expect(r.json.after).toEqual(["new"]);
+    });
+
+    it("reports a denial answered at the consent prompt", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-photo-metadata", "--uuid=0001", "--title=x"], baseState(), {
+        aeStatus: "-1744,-1743",
+      });
+      expect(r.status).toBe(1);
+      expect(String(r.json.error)).toMatch(/denied Automation access/);
+      expect(r.log.filter((e) => e.op === "set_title")).toEqual([]);
+    });
+
+    it("bounds an unanswerable consent prompt by the consent timeout, not the tool timeout", (ctx) => {
+      if (!python) ctx.skip();
+      const started = Date.now();
+      const r = runReader(["set-keywords", "--uuid=0001", "--add=HDR"], baseState(), {
+        aeStatus: "-1744,hang",
+        env: { APPLE_PHOTOS_MCP_AUTOMATION_CONSENT_TIMEOUT_MS: "300" },
+      });
+      expect(r.status).toBe(1);
+      const err = String(r.json.error);
+      expect(err).toMatch(AUTOMATION);
+      expect(err).toMatch(/no answer to the consent prompt within 0\.3s/);
+      expect(err).toMatch(/disclaimed background/);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    });
+
+    it("re-checks permission before calling a photo not found (photoExists swallows -1743)", (ctx) => {
+      if (!python) ctx.skip();
+      // Pre-flight sees a grant, then the photo lookup comes back "Invalid
+      // photo id" (what photoscript reports when the event was blocked) and
+      // the re-check says permission is gone.
+      const r = runReader(["set-keywords", "--uuid=DEAD1", "--add=k"], baseState(), {
+        aeStatus: "0;-1743",
+      });
+      expect(r.status).toBe(1);
+      expect(String(r.json.error)).toMatch(/denied Automation access/);
+      expect(String(r.json.error)).not.toMatch(/Photo not found/);
+    });
+
+    it("batch lookups fail with the real cause instead of an all-notFound result", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(
+        ["add-to-album", "--album=Trailcam", "--uuid=DEAD1", "--uuid=DEAD2"],
+        baseState(),
+        { aeStatus: "0;-1744" }
+      );
+      expect(r.status).toBe(1);
+      expect(String(r.json.error)).toMatch(/has not granted Automation access/);
+      expect(r.log.filter((e) => e.op === "album_add")).toEqual([]);
+    });
+
+    it("still reports a genuinely missing photo as not found when permission is granted", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-keywords", "--uuid=DEAD1", "--add=k"], baseState(), {
+        aeStatus: "0",
+      });
+      expect(String(r.json.error)).toBe("Photo not found: DEAD1");
+    });
+
+    it("keeps the old behaviour when the permission API is unavailable", (ctx) => {
+      if (!python) ctx.skip();
+      const r = runReader(["set-keywords", "--uuid=DEAD1", "--add=k"], baseState(), {
+        aeStatus: "none",
+      });
+      expect(String(r.json.error)).toBe("Photo not found: DEAD1");
+    });
+
+    it("translates a -1743 AppleScript failure from any photoscript call", (ctx) => {
+      if (!python) ctx.skip();
+      const state = baseState();
+      state.photos["0001"].failKeywords =
+        "run_script 'photoSetKeywords' failed: Not authorized to send Apple events to Photos. (-1743) app='Photos'";
+      const r = runReader(["set-keywords", "--uuid=0001", "--add=new"], state);
+      expect(r.status).toBe(1);
+      expect(String(r.json.error)).toMatch(/denied Automation access/);
+    });
+
+    it("leaves an AppleScript timeout (-1712) alone when permission is actually granted", (ctx) => {
+      if (!python) ctx.skip();
+      const state = baseState();
+      state.photos["0001"].failKeywords =
+        "run_script 'photoSetKeywords' failed: Photos got an error: AppleEvent timed out. (-1712)";
+      const r = runReader(["set-keywords", "--uuid=0001", "--add=new"], state, {
+        aeStatus: "0",
+      });
+      expect(String(r.json.error)).toMatch(/AppleEvent timed out/);
+      expect(String(r.json.error)).not.toMatch(AUTOMATION);
+    });
+
+    it("explains a -1712 timeout as a permission problem when consent was never given", (ctx) => {
+      if (!python) ctx.skip();
+      const state = baseState();
+      state.photos["0001"].failKeywords =
+        "run_script 'photoSetKeywords' failed: Photos got an error: AppleEvent timed out. (-1712)";
+      const r = runReader(["set-keywords", "--uuid=0001", "--add=new"], state, {
+        aeStatus: "0;-1744",
+      });
+      expect(String(r.json.error)).toMatch(/has not granted Automation access/);
+    });
+
+    it("get-selected-photos pre-flights without launching Photos", (ctx) => {
+      if (!python) ctx.skip();
+      const denied = runReader(
+        ["get-selected-photos"],
+        { ...baseState(), selection: ["0001"] },
+        {
+          writesEnabled: false,
+          aeStatus: "-1743",
+        }
+      );
+      expect(String(denied.json.error)).toMatch(/denied Automation access/);
+      // Photos not running → undeterminable, no launch: the existing
+      // not-running message still wins.
+      const notRunning = runReader(
+        ["get-selected-photos"],
+        { ...baseState(), running: false },
+        {
+          writesEnabled: false,
+          aeStatus: "-600",
+        }
+      );
+      expect(String(notRunning.json.error)).toMatch(/Photos.app is not running/);
+    });
+
+    it("automation-status reports each state without photoscript or osxphotos (stdlib only)", (ctx) => {
+      if (!python) ctx.skip();
+      const cases: Array<[string, string]> = [
+        ["0", "granted"],
+        ["-1743", "denied"],
+        ["-1744", "not-determined"],
+        ["-600", "photos-not-running"],
+        ["none", "unknown"],
+      ];
+      for (const [fake, status] of cases) {
+        // -S: no site-packages at all — proves the command never imports
+        // osxphotos (it must run under a bare framework Python).
+        const proc = spawnSync(python as string, ["-S", READER, "automation-status"], {
+          env: { PATH: process.env.PATH, APPLE_PHOTOS_MCP_FAKE_AE_STATUS: fake },
+          encoding: "utf-8",
+          timeout: 30_000,
+        });
+        expect(proc.status).toBe(0);
+        const json = JSON.parse(proc.stdout.trim()) as Record<string, unknown>;
+        expect(json.status).toBe(status);
+        expect(typeof json.interpreter).toBe("string");
+      }
     });
   });
 });

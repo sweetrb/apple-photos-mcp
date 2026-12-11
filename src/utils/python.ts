@@ -746,6 +746,41 @@ export async function checkPhotoscript(): Promise<{ ok: boolean; message: string
   }
 }
 
+/** Result of the non-prompting macOS Automation (Apple Events → Photos) probe. */
+export interface AutomationStatus {
+  /** granted | denied | not-determined | photos-not-running | unknown */
+  status: string;
+  /** Raw OSStatus from AEDeterminePermissionToAutomateTarget (null = API unavailable). */
+  code: number | null;
+  /** The interpreter whose permission was checked (the sidecar's own). */
+  interpreter: string;
+}
+
+/** Hard budget for the automation probe — it never waits on a prompt, so this only bounds a wedged child. */
+export const AUTOMATION_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Ask macOS whether the sidecar interpreter may send Apple Events to Photos,
+ * via `photos_reader.py automation-status` (AEDeterminePermissionToAutomateTarget
+ * with askUserIfNeeded=false). It NEVER shows a consent prompt and never
+ * launches Photos, and it runs stdlib-only (no osxphotos import), so it is
+ * fast and ungated. Spawned as a child of this server — the same
+ * responsible-process chain as the sidecar, so it sees the same TCC decision.
+ * Only the doctor calls it, and only when the write gate is enabled.
+ */
+export async function checkAutomation(): Promise<AutomationStatus> {
+  const python = resolvePython();
+  const stdout = await execFileAsync(python, [getScriptPath(), "automation-status"], {
+    timeout: AUTOMATION_PROBE_TIMEOUT_MS,
+  });
+  const parsed = JSON.parse(stdout.trim()) as Partial<AutomationStatus>;
+  return {
+    status: typeof parsed.status === "string" ? parsed.status : "unknown",
+    code: typeof parsed.code === "number" ? parsed.code : null,
+    interpreter: typeof parsed.interpreter === "string" ? parsed.interpreter : python,
+  };
+}
+
 /**
  * Probe that osxphotos is importable by the resolved interpreter. Ungated (no
  * Photos DB access; sub-second), so doctor/health-check can classify a missing

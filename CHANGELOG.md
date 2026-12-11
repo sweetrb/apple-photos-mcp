@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [2.2.3] - 2026-12-10
+### Fixed
+- **Write tools no longer report a macOS Automation denial as `Photo not found`, and no longer hang for 5 minutes on a consent prompt that can't appear** (#147). Under the Claude desktop app, which launches MCP servers as disclaimed background processes, macOS asks about the server's own Python process, and that process cannot show the one-time "control Photos" prompt. The first write waited out the 300000 ms tool budget. Every later write failed instantly with `set-keywords: Photo not found: <uuid>`, because photoscript's existence check swallows the AppleScript `-1743` and reports "invalid photo id". The sidecar now pre-flights every photoscript call with `AEDeterminePermissionToAutomateTarget`. Without the ask-if-needed flag, that check never prompts and never launches Photos. A denial fails immediately, naming the interpreter and the fix. When macOS has no decision on record, the sidecar asks for consent but waits at most 60 s (`APPLE_PHOTOS_MCP_AUTOMATION_CONSENT_TIMEOUT_MS`), so the wait no longer eats the library-size budget. Before a photo is called missing, the permission is re-checked. An AppleScript `-1743`, or a `-1744`/`-1712` with the permission confirmed missing, raised anywhere in a write is translated to the same message. These Automation errors no longer pick up the Full Disk Access advice, which can't fix them.
+### Added
+- **`doctor` `automation` check** (writes enabled only): `ok` granted / `fail` denied / `warn` not determined, Photos not running, or undeterminable. It uses the same non-prompting probe through the new stdlib-only `photos_reader.py automation-status` command, with a 10 s budget.
+- **[docs/AUTOMATION-PERMISSION.md](docs/AUTOMATION-PERMISSION.md)** covers why disclaimed hosts can't prompt and how to confirm the responsible process from the TCC log. It lists the workarounds: run writes from a terminal-launched host, or trigger the prompt once for the server's interpreter with `open -a …/Python.app --args photos_reader.py automation-status --request`. A plain Terminal run grants Terminal, not the server. It also covers `tccutil` reset. Linked from the README troubleshooting section, CLAUDE.md, LIMITATIONS and FULL-DISK-ACCESS. Root-caused and reported in detail by @pcmhatre.
+
 ## [2.2.2] - 2026-12-10
 ### Changed
 - **`osxphotos` pin bumped `0.78.1` → `0.78.2`** (Dependabot #144). Sidecar verified against a real 33,262-item library on the 0.78.2 wheel: `health`, `library-info` and `query` all return clean JSON on stdout with an empty stderr.

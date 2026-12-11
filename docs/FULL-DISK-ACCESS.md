@@ -9,7 +9,9 @@ that database lives in a macOS-protected directory.
 The opt-in **write** tools are the one exception to the *mechanism*: they drive
 Photos.app over AppleScript rather than reading the database, so what they need
 is macOS **Automation** permission, not FDA (a write failing with AppleScript
-error `-1743` is an Automation problem — granting FDA will not fix it; see
+error `-1743`, or with "macOS denied / has not granted Automation access to
+Photos", is an Automation problem — granting FDA will not fix it; see
+[AUTOMATION-PERMISSION.md](./AUTOMATION-PERMISSION.md) and
 [WRITE-BACKEND.md](./WRITE-BACKEND.md)). FDA is still effectively mandatory in
 practice, because the photo UUIDs the write tools operate on come from
 FDA-backed reads.

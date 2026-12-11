@@ -51,6 +51,309 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+
+# ---------------------------------------------------------------------------
+# macOS Automation (Apple Events → Photos) permission — STDLIB ONLY
+# ---------------------------------------------------------------------------
+#
+# Everything photoscript does is an Apple Event to Photos.app, which macOS
+# TCC gates behind the Automation permission of the RESPONSIBLE process. When
+# a host disclaims the MCP server (Claude desktop launches it via
+# `disclaimer`), the responsible process is the server's own interpreter — a
+# background process that cannot show the one-time consent prompt — so the
+# event is denied (or waits out the AE timeout) without any dialog. photoscript
+# then folds that failure into ValueError("Invalid photo id"), which used to
+# surface as a misleading "Photo not found" (issue #147).
+#
+# AEDeterminePermissionToAutomateTarget answers "may this process send Apple
+# Events to Photos?" directly. With askUserIfNeeded=False it NEVER prompts and
+# never launches Photos, so it is safe for doctor and for pre-flighting writes.
+# This block deliberately uses only the stdlib (ctypes) and runs BEFORE the
+# osxphotos import below: `photos_reader.py automation-status [--request]`
+# must work under a bare framework Python (see docs/AUTOMATION-PERMISSION.md).
+
+PHOTOS_BUNDLE_ID = "com.apple.Photos"
+AUTOMATION_GUIDE_URL = (
+    "https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md"
+)
+
+# OSStatus values AEDeterminePermissionToAutomateTarget returns.
+AE_NO_ERR = 0
+AE_PROC_NOT_FOUND = -600  # target app not running — undeterminable without launching it
+AE_EVENT_NOT_PERMITTED = -1743  # errAEEventNotPermitted: denied
+AE_WOULD_REQUIRE_CONSENT = -1744  # errAEEventWouldRequireUserConsent: never decided
+AE_TIMEOUT = -1712  # errAETimeout: e.g. an unanswerable consent prompt timed out
+
+# Test seam ONLY: "<s1>[;<s2>;...][,<status-when-asking>]" replaces the real
+# AEDetermine call so hermetic tests can exercise every branch without sending
+# anything to Photos (or launching it). Each value is an int OSStatus, "none"
+# (API unavailable) or "hang" (never returns); the ";" sequence is consumed one
+# non-asking call at a time, its last value sticky.
+_FAKE_AE_STATUS_ENV = "APPLE_PHOTOS_MCP_FAKE_AE_STATUS"
+_fake_ae_calls = 0
+CONSENT_TIMEOUT_ENV = "APPLE_PHOTOS_MCP_AUTOMATION_CONSENT_TIMEOUT_MS"
+DEFAULT_CONSENT_TIMEOUT_S = 60.0
+
+_consent_thread = None  # a pending ask=True request (see _ensure_automation)
+
+
+def _fourcc(code: str) -> int:
+    return int.from_bytes(code.encode("mac_roman"), "big")
+
+
+def _ae_permission_ctypes(ask: bool):
+    """The real AEDeterminePermissionToAutomateTarget call (Photos, any event).
+    Returns the OSStatus, or None when the API can't be reached at all."""
+    import ctypes
+
+    class AEDesc(ctypes.Structure):
+        _fields_ = [("descriptorType", ctypes.c_uint32), ("dataHandle", ctypes.c_void_p)]
+
+    try:
+        cs = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        create = cs.AECreateDesc
+        create.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_long,
+            ctypes.POINTER(AEDesc),
+        ]
+        create.restype = ctypes.c_int16
+        dispose = cs.AEDisposeDesc
+        dispose.argtypes = [ctypes.POINTER(AEDesc)]
+        dispose.restype = ctypes.c_int16
+        determine = cs.AEDeterminePermissionToAutomateTarget
+        determine.argtypes = [
+            ctypes.POINTER(AEDesc),
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_ubyte,
+        ]
+        determine.restype = ctypes.c_int32
+    except (OSError, AttributeError):
+        return None
+    target = AEDesc()
+    bundle_id = PHOTOS_BUNDLE_ID.encode("utf-8")
+    if create(_fourcc("bund"), bundle_id, len(bundle_id), ctypes.byref(target)) != 0:
+        return None
+    try:
+        wildcard = _fourcc("****")
+        return int(determine(ctypes.byref(target), wildcard, wildcard, 1 if ask else 0))
+    finally:
+        dispose(ctypes.byref(target))
+
+
+def _ae_permission(ask: bool = False):
+    global _fake_ae_calls
+    fake = os.environ.get(_FAKE_AE_STATUS_ENV)
+    if fake is None:
+        return _ae_permission_ctypes(ask)
+    parts = [p.strip() for p in fake.split(",")]
+    if ask and len(parts) > 1:
+        value = parts[1]
+    else:
+        seq = [v.strip() for v in parts[0].split(";")]
+        value = seq[min(_fake_ae_calls, len(seq) - 1)]
+        _fake_ae_calls += 1
+    if value == "hang":
+        import time
+
+        time.sleep(3600)
+    return None if value == "none" else int(value)
+
+
+def _interpreter_desc() -> str:
+    exe = sys.executable or "python3"
+    real = os.path.realpath(exe)
+    return exe if real == exe else f"{exe} (→ {real})"
+
+
+def automation_error_message(status, *, waited_s=None) -> str:
+    """The one user-facing message for 'macOS won't let us drive Photos'."""
+    who = _interpreter_desc()
+    if status == AE_EVENT_NOT_PERMITTED:
+        head = (
+            "macOS denied Automation access to Photos (Apple Events error -1743, "
+            f"errAEEventNotPermitted) for this server's Python process: {who}."
+        )
+    elif waited_s is not None:
+        head = (
+            "macOS did not grant Automation access to Photos: no answer to the "
+            f"consent prompt within {waited_s:g}s for this server's Python process: "
+            f"{who}. Hosts that launch MCP servers as disclaimed background "
+            "processes (e.g. the Claude desktop app) cannot show that prompt at all."
+        )
+    else:
+        head = (
+            "macOS has not granted Automation access to Photos (Apple Events error "
+            f"{status}, no consent recorded) for this server's Python process: {who}. "
+            "Hosts that launch MCP servers as disclaimed background processes "
+            "(e.g. the Claude desktop app) cannot show the one-time consent prompt."
+        )
+    return (
+        f"{head} The write tools (and get-selected-photos) drive Photos.app via "
+        "AppleScript and need that permission — this is NOT a missing photo. Fix: "
+        "System Settings → Privacy & Security → Automation → enable Photos under "
+        "the entry for this process/host; if there is no entry, see "
+        f"{AUTOMATION_GUIDE_URL} for how to trigger the prompt once (or run writes "
+        "from a host that can prompt, e.g. a terminal). Run the doctor tool to "
+        "re-check (its automation check)."
+    )
+
+
+def automation_status_payload() -> dict:
+    """Non-prompting status for doctor: {status, code, interpreter, message}."""
+    code = _ae_permission(ask=False)
+    if code == AE_NO_ERR:
+        status = "granted"
+    elif code == AE_EVENT_NOT_PERMITTED:
+        status = "denied"
+    elif code == AE_WOULD_REQUIRE_CONSENT:
+        status = "not-determined"
+    elif code == AE_PROC_NOT_FOUND:
+        status = "photos-not-running"
+    else:
+        status = "unknown"
+    return {"status": status, "code": code, "interpreter": _interpreter_desc()}
+
+
+def _consent_timeout_s() -> float:
+    raw = os.environ.get(CONSENT_TIMEOUT_ENV)
+    try:
+        value = float(raw) / 1000.0 if raw else DEFAULT_CONSENT_TIMEOUT_S
+    except ValueError:
+        value = DEFAULT_CONSENT_TIMEOUT_S
+    return value if value > 0 else DEFAULT_CONSENT_TIMEOUT_S
+
+
+def _launch_photos_quietly(wait_s: float = 15.0) -> None:
+    """Start Photos via LaunchServices (`open -g`: no Apple Event, no TCC
+    prompt, stays in the background) so its Automation status becomes
+    determinable. Writes launch Photos anyway; this just does it first."""
+    import time
+
+    if os.environ.get(_FAKE_AE_STATUS_ENV) is not None:
+        return  # hermetic tests: never launch the real Photos
+    try:
+        subprocess.run(
+            ["/usr/bin/open", "-g", "-b", PHOTOS_BUNDLE_ID],
+            check=False,
+            capture_output=True,
+            timeout=wait_s,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if _ae_permission(ask=False) != AE_PROC_NOT_FOUND:
+            return
+        time.sleep(0.5)
+
+
+def _ensure_automation(launch_photos: bool) -> None:
+    """Pre-flight before any photoscript Apple Event, so a permission problem
+    fails FAST with the real cause instead of hanging into the tool timeout
+    and then masquerading as "Photo not found" (#147).
+
+    granted → proceed. denied → raise now. never decided → ask macOS for
+    consent (shows the prompt where the host can show one) on a worker thread
+    bounded by APPLE_PHOTOS_MCP_AUTOMATION_CONSENT_TIMEOUT_MS (default 60 s)
+    rather than the write tool's 5-minute budget. Undeterminable (API
+    unavailable, Photos not running and not to be launched) → proceed and
+    let photoscript behave exactly as it did before."""
+    global _consent_thread
+    code = _ae_permission(ask=False)
+    if code == AE_PROC_NOT_FOUND and launch_photos:
+        _launch_photos_quietly()
+        code = _ae_permission(ask=False)
+    if code == AE_NO_ERR or code is None or code == AE_PROC_NOT_FOUND:
+        return
+    if code == AE_EVENT_NOT_PERMITTED:
+        raise RuntimeError(automation_error_message(code))
+    if code != AE_WOULD_REQUIRE_CONSENT:
+        return  # unexpected status — don't block; photoscript reports its own error
+
+    timeout_s = _consent_timeout_s()
+    if _consent_thread is not None and _consent_thread.is_alive():
+        # An earlier request is still waiting on an unanswered prompt; don't
+        # stack another blocked thread behind it.
+        raise RuntimeError(automation_error_message(code, waited_s=timeout_s))
+    result: dict = {}
+
+    def ask() -> None:
+        result["code"] = _ae_permission(ask=True)
+
+    _consent_thread = threading.Thread(target=ask, name="ae-consent", daemon=True)
+    _consent_thread.start()
+    _consent_thread.join(timeout_s)
+    if _consent_thread.is_alive():
+        raise RuntimeError(automation_error_message(code, waited_s=timeout_s))
+    _consent_thread = None
+    answered = result.get("code")
+    if answered == AE_NO_ERR or answered is None:
+        return
+    raise RuntimeError(automation_error_message(answered))
+
+
+_AE_CODE_RE = re.compile(r"\((-1743|-1744|-1712)\)")
+
+
+def automation_error_from_exception(exc: BaseException):
+    """Map a photoscript/AppleScript failure caused by missing Automation
+    permission to the explanatory message; None for anything else. -1743 is
+    definitive; -1744/-1712 (or an opaque failure) count only when a
+    non-prompting status check confirms permission is not granted."""
+    seen = 0
+    cur = exc
+    code = None
+    while cur is not None and seen < 8:
+        number = getattr(cur, "number", None)
+        if isinstance(number, int) and number in (
+            AE_EVENT_NOT_PERMITTED,
+            AE_WOULD_REQUIRE_CONSENT,
+            AE_TIMEOUT,
+        ):
+            code = number
+            break
+        m = _AE_CODE_RE.search(str(cur))
+        if m:
+            code = int(m.group(1))
+            break
+        if "Not authorized to send Apple events" in str(cur):
+            code = AE_EVENT_NOT_PERMITTED
+            break
+        cur = cur.__cause__ or cur.__context__
+        seen += 1
+    if code is None:
+        return None
+    if code == AE_EVENT_NOT_PERMITTED:
+        return automation_error_message(code)
+    status = _ae_permission(ask=False)
+    if status in (AE_EVENT_NOT_PERMITTED, AE_WOULD_REQUIRE_CONSENT):
+        return automation_error_message(status)
+    return None
+
+
+def _automation_status_main(argv: list[str]) -> int:
+    """`photos_reader.py automation-status [--request]` — stdlib-only.
+    Without --request it never prompts (doctor's probe). --request asks macOS
+    for consent, which shows the one-time prompt when this process is able to
+    (see docs/AUTOMATION-PERMISSION.md)."""
+    if "--request" in argv:
+        code = _ae_permission(ask=True)
+        payload = automation_status_payload()
+        payload["requested"] = True
+        payload["requestCode"] = code
+    else:
+        payload = automation_status_payload()
+    print(json.dumps(payload))
+    return 0
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["automation-status"]:
+    sys.exit(_automation_status_main(sys.argv[2:]))
+
+
 try:
     import bitmath
     import osxphotos
@@ -1283,7 +1586,7 @@ def cmd_get_selected_photos(args):
     the library currently open in Photos.app; summaries come from the system
     library, so a just-imported item Photos hasn't checkpointed to SQLite yet
     is reported in notFound (with its filename) rather than dropped."""
-    ps = _photoscript()
+    ps = _photoscript(launch_photos=False)
     # The running check MUST precede PhotosLibrary(): the constructor launches
     # Photos and waits for it (photosLibraryWaitForPhotos), which would defeat
     # the never-launch contract — and a freshly launched Photos can restore a
@@ -1367,12 +1670,17 @@ def _require_writes() -> None:
         )
 
 
-def _photoscript():
+def _photoscript(launch_photos: bool = True):
     """Lazily import photoscript (read-only users never pay for it) and make
     its AppleScript runner safe for MCP use: photoscript's default retry
     policy runs `killall Photos` when an AppleScript call times out — an MCP
     server must NEVER kill the user's Photos.app out from under them, so
-    retries are disabled and timeouts surface as plain errors instead."""
+    retries are disabled and timeouts surface as plain errors instead.
+
+    Every call also pre-flights macOS Automation permission
+    (_ensure_automation) so a denied/unanswerable consent fails fast with the
+    real cause. launch_photos=False is for get-selected-photos, which must
+    never launch Photos."""
     global _photoscript_module
     if _photoscript_module is None:
         try:
@@ -1387,6 +1695,7 @@ def _photoscript():
             ) from exc
         configure_run_script(retry_enabled=False)
         _photoscript_module = photoscript
+    _ensure_automation(launch_photos)
     return _photoscript_module
 
 
@@ -1451,23 +1760,44 @@ def _resolve_album(ps, lib, ref: str):
     return album
 
 
+def _raise_if_automation_blocked(exc: BaseException) -> None:
+    """photoscript's photoExists swallows EVERY AppleScript error (including
+    -1743 "not authorized") and reports False, so Photo() raises
+    ValueError("Invalid photo id") for a perfectly valid UUID when macOS
+    blocks the Apple Event (#147). Before calling anything "not found",
+    re-check Automation permission (non-prompting) and raise the real cause."""
+    message = automation_error_from_exception(exc)
+    if message is None:
+        status = _ae_permission(ask=False)
+        if status in (AE_EVENT_NOT_PERMITTED, AE_WOULD_REQUIRE_CONSENT):
+            message = automation_error_message(status)
+    if message is not None:
+        raise RuntimeError(message) from None
+
+
 def _resolve_photo(ps, uuid: str):
-    """One photo by UUID via Photos.app; same message contract as get-photo."""
+    """One photo by UUID via Photos.app; same message contract as get-photo —
+    except that a permission failure is reported as one, never as not-found."""
     try:
         return ps.Photo(uuid)
-    except ValueError:
+    except ValueError as exc:
+        _raise_if_automation_blocked(exc)
         raise RuntimeError(f"Photo not found: {uuid}") from None
 
 
 def _resolve_photos(ps, uuids: list[str]) -> tuple[list, list[str]]:
     """Batch photo resolution: (found Photo objects, notFound uuids) — dupes
-    collapsed, caller order preserved."""
+    collapsed, caller order preserved. The first miss re-checks Automation
+    permission (see _raise_if_automation_blocked) so a blocked batch fails
+    with the real cause instead of reporting every UUID as notFound."""
     found: list = []
     not_found: list[str] = []
     for u in dict.fromkeys(uuids):
         try:
             found.append(ps.Photo(u))
-        except ValueError:
+        except ValueError as exc:
+            if not not_found:
+                _raise_if_automation_blocked(exc)
             not_found.append(u)
     return found, not_found
 
@@ -2128,6 +2458,17 @@ HANDLERS = {
 }
 
 
+def _error_text(exc: BaseException) -> str:
+    """The error string a command failure reports. An AppleScript failure
+    caused by missing Automation permission (anywhere — album lookups,
+    setters, imports) is replaced by the explanatory message (#147)."""
+    try:
+        translated = automation_error_from_exception(exc)
+    except Exception:  # noqa: BLE001 - never let diagnosis mask the error
+        translated = None
+    return translated or str(exc)
+
+
 def _write_line(obj: dict) -> None:
     """Write one protocol line to stdout and flush (serve mode is interactive)."""
     print(json.dumps(obj, default=str), flush=True)
@@ -2186,7 +2527,7 @@ def serve() -> int:
         except FileNotFoundError as exc:
             _write_line({"id": rid, "type": "error", "error": f"Library not found: {exc}"})
         except Exception as exc:  # noqa: BLE001 - same message contract as one-shot
-            _write_line({"id": rid, "type": "error", "error": str(exc)})
+            _write_line({"id": rid, "type": "error", "error": _error_text(exc)})
     return 0
 
 
@@ -2202,7 +2543,7 @@ def main() -> int:
         print(json.dumps({"error": f"Library not found: {exc}"}))
         return 1
     except Exception as exc:  # noqa: BLE001
-        print(json.dumps({"error": str(exc)}))
+        print(json.dumps({"error": _error_text(exc)}))
         return 1
 
     print(json.dumps(result, default=str))

@@ -192,7 +192,7 @@ All eight are **disabled unless `APPLE_PHOTOS_MCP_ENABLE_WRITES=1`** — see [Wr
 | Feature | Description |
 |---------|-------------|
 | **Health Check** | Verify osxphotos is installed and the library can be opened |
-| **Doctor** | Richer setup diagnostic — six checks: Python interpreter (path + version), osxphotos install, sidecar mode (persistent vs one-shot fallback), the write-tools gate (enabled/disabled + backend readiness), Photos library readability, and Full Disk Access, each reported ok / warn / fail with actionable advice |
+| **Doctor** | Richer setup diagnostic — six checks (seven with writes enabled): Python interpreter (path + version), osxphotos install, sidecar mode (persistent vs one-shot fallback), the write-tools gate (enabled/disabled + backend readiness), macOS Automation permission for Photos (writes enabled only), Photos library readability, and Full Disk Access, each reported ok / warn / fail with actionable advice |
 
 Read tools also return **structured JSON** (`structuredContent`) alongside the human-readable text, so agents can consume results without parsing prose.
 
@@ -233,7 +233,7 @@ The write tools stay **registered** even while disabled (MCP clients cache the t
 - **Explicit targets only.** Every write takes explicit UUIDs, names, or file paths — there are no wildcard/all-photos operations, and every target is validated to exist before anything is modified (unknown UUIDs come back as clear errors or per-UUID `notFound` lists; import source paths must exist under the same allowlist roots as export).
 - **Bounded batches.** Album operations and `set-location` accept at most 100 UUIDs per call; imports at most 50 files.
 - **Reversible by design.** Metadata writes echo before/after values so an agent can revert; `set-keywords` uses union semantics (read-merge-write) so keywords you don't mention are never clobbered; album adds are idempotent; `set-photo-date` and `set-location` are **dry runs by default** — they write nothing until you pass `dryRun: false`, and always echo before/after so an applied change can be reverted.
-- **The mechanism:** writes drive **Photos.app via AppleScript** (the [photoscript](https://github.com/RhetTbull/photoscript) library). Photos is launched if it isn't running, and macOS asks for **Automation permission** for the host app with a one-time system prompt on the first write. Writes always target the library **currently open in Photos.app** (normally the system library) — the `library` parameter of the read tools does not apply. (Reads, by contrast, go through osxphotos straight to the Photos database — fast and prompt-free. Why writes *can't* use that same path — and why osxphotos/PhotoKit aren't an escape from AppleScript — is spelled out in [docs/WRITE-BACKEND.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/WRITE-BACKEND.md).)
+- **The mechanism:** writes drive **Photos.app via AppleScript** (the [photoscript](https://github.com/RhetTbull/photoscript) library). Photos is launched if it isn't running, and macOS asks for **Automation permission** with a one-time system prompt on the first write — except under hosts that launch the server as a disclaimed background process (the Claude desktop app), which can't show that prompt; see [docs/AUTOMATION-PERMISSION.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md). Writes always target the library **currently open in Photos.app** (normally the system library) — the `library` parameter of the read tools does not apply. (Reads, by contrast, go through osxphotos straight to the Photos database — fast and prompt-free. Why writes *can't* use that same path — and why osxphotos/PhotoKit aren't an escape from AppleScript — is spelled out in [docs/WRITE-BACKEND.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/WRITE-BACKEND.md).)
 - **One quirk to know:** Photos' AppleScript dictionary has no "remove from album" verb, so `remove-from-album` **rebuilds the album** (same name, remaining photos): the album's UUID changes (the response reports old and new) and any custom manual sort order is lost.
 
 ---
@@ -256,7 +256,7 @@ Verify osxphotos is installed and the Photos library can be opened.
 
 #### `doctor`
 
-Run a full setup diagnostic — six checks: the resolved Python interpreter (path + version — warns when it's older than the required 3.11, with `brew install python@3.12` advice), osxphotos installation, sidecar mode (persistent vs one-shot fallback, plus the last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and — when enabled — whether the photoscript backend and Photos.app look usable), Photos library readability, and Full Disk Access — each reported as ok / warn / fail with an actionable message. This is the richer counterpart to `health-check`; reach for it first when a tool returns a permission or "unable to open" error.
+Run a full setup diagnostic — six checks (seven with writes enabled): the resolved Python interpreter (path + version — warns when it's older than the required 3.11, with `brew install python@3.12` advice), osxphotos installation, sidecar mode (persistent vs one-shot fallback, plus the last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and — when enabled — whether the photoscript backend and Photos.app look usable), the `automation` check (writes enabled only — whether macOS lets the server send Apple Events to Photos: `ok` granted, `fail` denied, `warn` not determined / Photos not running; probed without a prompt and without launching Photos — see [docs/AUTOMATION-PERMISSION.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md)), Photos library readability, and Full Disk Access — each reported as ok / warn / fail with an actionable message. This is the richer counterpart to `health-check`; reach for it first when a tool returns a permission or "unable to open" error.
 
 **Parameters:** None
 
@@ -931,6 +931,7 @@ All configuration is optional — the server works out of the box.
 | `APPLE_PHOTOS_MCP_SIDECAR_IDLE_MS` | `300000` (5 min) | How long the persistent sidecar may sit idle before it's killed to free memory (a resident parsed library holds hundreds of MB for large libraries). The next call transparently respawns it, re-paying the one-time parse. `0` = never kill on idle. |
 | `APPLE_PHOTOS_MCP_NO_AUTO_SETUP` | unset (auto-setup on) | Set to `1` (or any truthy value) to disable the automatic first-use venv bootstrap. With it on, you must run `pnpm run setup` (or `pip3 install osxphotos`) yourself. |
 | `APPLE_PHOTOS_MCP_SETUP_TIMEOUT` | `300000` (5 min) | Max time, in milliseconds, the automatic venv bootstrap may run before it's aborted. Raise it on slow networks where the `osxphotos` install needs longer. Also bounds how long a second server instance waits on the cross-process setup lock for a concurrent bootstrap to finish (simultaneous first calls can't corrupt the venv). |
+| `APPLE_PHOTOS_MCP_AUTOMATION_CONSENT_TIMEOUT_MS` | `60000` (60 s) | When macOS has recorded no Automation decision for Photos yet, the first write asks for consent and waits at most this long for an answer (instead of the write tool's whole budget). Hosts that can't show the prompt fail after this wait with an Automation error — see [docs/AUTOMATION-PERMISSION.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md). |
 | `APPLE_PHOTOS_MCP_CONFIG_FILE` | `~/Library/Application Support/apple-photos-mcp/config.json` | Path to the JSON config file (see below). |
 
 ### Configuration file (when the host strips `env`)
@@ -1004,7 +1005,7 @@ For the full rundown — read-only scope, iCloud export caveats, face/album beha
 | No photo deletion | Deliberate: no tool deletes photos, albums, or folders — quarantine into an album and delete in Photos.app |
 | `remove-from-album` rebuilds the album | Photos' AppleScript has no remove verb — the album's UUID changes and manual sort order is lost |
 | Writes target the open library | AppleScript talks to whatever library Photos.app has open — the `library` parameter applies to read tools only |
-| Writes need Automation permission | Driving Photos.app via AppleScript triggers a one-time macOS Automation prompt for the host app |
+| Writes need Automation permission | Driving Photos.app via AppleScript triggers a one-time macOS Automation prompt — which hosts that disclaim the server (Claude desktop) can't show; see [docs/AUTOMATION-PERMISSION.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md) |
 | Full Disk Access required | The Photos library SQLite database is in a protected directory |
 | iCloud-only export is slower | Originals that aren't on disk are downloaded on demand via Photos.app/AppleScript. The export still succeeds, but takes longer than a local copy and requires Photos.app to be installed and signed in to iCloud |
 | Photos.app may lock the library | If Photos.app is mid-write, opening the library can fail; close Photos.app and retry |
@@ -1031,6 +1032,7 @@ For the full rundown — read-only scope, iCloud export caveats, face/album beha
 ### Photo not found / "Photo not found: <uuid>"
 - The UUID may be wrong — re-run `query` to get current UUIDs.
 - The photo may have been permanently deleted from the library.
+- **A write tool says "Photo not found" but `query` / `get-photo` find the same UUID?** On versions before 2.2.3 that was a macOS **Automation** denial in disguise — upgrade; the write now reports the permission problem instead. See [Write tools fail with an Automation error](#write-tools-fail-with-an-automation--not-authorized--1743-error).
 - **`export` says "UUID not found (deleted or in trash)" but `get-photo` returns the photo?** The photo is in **Recently Deleted**: `get-photo` falls back to the trash, while `query` and `export` read the main library only. Restore the photo in Photos.app to export it.
 
 ### Exports skip files with "missing"
@@ -1043,9 +1045,11 @@ For the full rundown — read-only scope, iCloud export caveats, face/album beha
 - Working as designed: the write tools require an explicit opt-in. Set `APPLE_PHOTOS_MCP_ENABLE_WRITES=1` in the server's environment or in `~/Library/Application Support/apple-photos-mcp/config.json`, then **restart the MCP server** — see [Write tools (opt-in)](#write-tools-opt-in).
 - Run the `doctor` tool to confirm the gate state (its `writes` check reports enabled/disabled and, when enabled, whether the photoscript backend and Photos.app look usable).
 
-### Write tools fail with an AppleScript / "not authorized" error
-- The host app needs **macOS Automation permission** to control Photos.app. The first write normally triggers a one-time system prompt — click OK. If it was denied, re-enable it under **System Settings → Privacy & Security → Automation → (your host app) → Photos**, then retry.
-- In headless contexts (no GUI session) the prompt can't be shown and the write fails with error `-1743`; run the first write from a normal GUI session once to grant it.
+### Write tools fail with an Automation / "not authorized" / `-1743` error
+- Messages: "macOS denied Automation access to Photos (Apple Events error -1743 …)", "macOS has not granted Automation access to Photos …", or "… no answer to the consent prompt within 60s …". The write tools drive Photos.app via AppleScript and need **macOS Automation permission** for Photos. Run `doctor` — its `automation` check reports granted / denied / not determined without triggering anything.
+- **Terminal-launched hosts** (e.g. Claude Code CLI): the first write triggers a one-time *"<terminal> wants to control Photos"* prompt — click OK. If it was denied, re-enable it under **System Settings → Privacy & Security → Automation → (your terminal) → Photos**, then retry.
+- **Claude desktop app (and other hosts that disclaim their child processes):** the server's own Python process is what macOS asks about, and as a background process it **cannot show the prompt** — no dialog ever appears and there is no entry in the Automation list. Workarounds: do write work from a terminal-launched host, or trigger the prompt once for the server's interpreter with the `open … automation-status --request` command in **[docs/AUTOMATION-PERMISSION.md](https://github.com/sweetrb/apple-photos-mcp/blob/main/docs/AUTOMATION-PERMISSION.md)** (running the interpreter from Terminal grants *Terminal*, not the server). That page also shows how to confirm which identity macOS attributes the request to.
+- In headless contexts (no GUI session) the prompt can't be shown either; grant it once from a normal GUI session.
 - Writes launch Photos.app if it isn't running — the first write after a reboot can take noticeably longer while Photos starts.
 
 ### Photos.app errors when running

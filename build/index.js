@@ -36922,6 +36922,7 @@ var REPO_URL = "https://github.com/sweetrb/apple-photos-mcp";
 var REQUIREMENTS_URL = `${REPO_URL}#requirements`;
 var TROUBLESHOOTING_URL = `${REPO_URL}#troubleshooting`;
 var FDA_GUIDE_URL = `${REPO_URL}/blob/main/docs/FULL-DISK-ACCESS.md`;
+var AUTOMATION_GUIDE_URL = `${REPO_URL}/blob/main/docs/AUTOMATION-PERMISSION.md`;
 var WRITE_TOOLS_URL = `${REPO_URL}#write-tools-opt-in`;
 var FDA_REMEDIATION = `Grant Full Disk Access to the HOST app that launches this MCP server (Claude Desktop / Terminal / iTerm / VS Code \u2014 not node) in System Settings > Privacy & Security > Full Disk Access, then fully quit and relaunch that app. Run the \`doctor\` tool for a full diagnosis, or see ${FDA_GUIDE_URL}.`;
 
@@ -37693,6 +37694,19 @@ async function checkPhotoscript() {
     };
   }
 }
+var AUTOMATION_PROBE_TIMEOUT_MS = 1e4;
+async function checkAutomation() {
+  const python = resolvePython();
+  const stdout = await execFileAsync(python, [getScriptPath(), "automation-status"], {
+    timeout: AUTOMATION_PROBE_TIMEOUT_MS
+  });
+  const parsed = JSON.parse(stdout.trim());
+  return {
+    status: typeof parsed.status === "string" ? parsed.status : "unknown",
+    code: typeof parsed.code === "number" ? parsed.code : null,
+    interpreter: typeof parsed.interpreter === "string" ? parsed.interpreter : python
+  };
+}
 async function checkDependencies() {
   await ensureReady();
   try {
@@ -37709,10 +37723,16 @@ async function checkDependencies() {
 
 // src/utils/permissionErrors.ts
 function looksLikePermissionError(message) {
+  if (looksLikeAutomationError(message)) return false;
   if (/not permitted|permission|full disk|denied|unable to open/i.test(message)) {
     return true;
   }
   return /error copying\b.*photos\.sqlite/is.test(message);
+}
+function looksLikeAutomationError(message) {
+  return /Automation access to Photos|\(-1743\)|errAEEventNotPermitted|Not authorized to send Apple events/i.test(
+    message
+  );
 }
 
 // src/utils/exportPath.ts
@@ -38549,7 +38569,7 @@ async function runDoctor(manager2) {
       checks.push({
         name: "writes",
         status: !ps.ok ? "fail" : photosAppPresent ? "ok" : "warn",
-        detail: `ENABLED \u2014 the write tools can modify this Photos library (album membership, titles, descriptions, keywords, favorites, dates, imports; never deleting photos). ${ps.message}; Photos.app ${photosAppPresent ? "present" : `NOT found at ${PHOTOS_APP_PATH}`}. Writes drive Photos.app via AppleScript and need macOS Automation permission for the host app \u2014 macOS asks via a one-time prompt on the first write (not verifiable here without triggering that prompt).`
+        detail: `ENABLED \u2014 the write tools can modify this Photos library (album membership, titles, descriptions, keywords, favorites, dates, imports; never deleting photos). ${ps.message}; Photos.app ${photosAppPresent ? "present" : `NOT found at ${PHOTOS_APP_PATH}`}. Writes drive Photos.app via AppleScript and need macOS Automation permission for Photos \u2014 see the automation check.`
       });
     }
   } catch (e) {
@@ -38558,6 +38578,9 @@ async function runDoctor(manager2) {
       status: "warn",
       detail: `could not determine the write-tools state: ${String(e)}`
     });
+  }
+  if (writesEnabled()) {
+    checks.push(await automationCheck());
   }
   let libraryOk = false;
   let libraryPermissionError = false;
@@ -38613,6 +38636,47 @@ async function runDoctor(manager2) {
   }
   const healthy = !checks.some((c) => c.status === "fail");
   return { healthy, checks };
+}
+async function automationCheck() {
+  const name = "automation";
+  try {
+    const a = await checkAutomation();
+    const who = `for ${a.interpreter}`;
+    switch (a.status) {
+      case "granted":
+        return { name, status: "ok", detail: `Automation access to Photos granted ${who}` };
+      case "denied":
+        return {
+          name,
+          status: "fail",
+          detail: `DENIED ${who} (errAEEventNotPermitted, -1743) \u2014 every write will fail. Re-enable it under System Settings \u2192 Privacy & Security \u2192 Automation \u2192 (this interpreter or host) \u2192 Photos. See ${AUTOMATION_GUIDE_URL}`
+        };
+      case "not-determined":
+        return {
+          name,
+          status: "warn",
+          detail: `not determined ${who} \u2014 macOS has recorded no decision, so the first write asks for consent. Hosts that launch MCP servers as disclaimed background processes (e.g. the Claude desktop app) cannot show that prompt, and writes then fail with an Automation error. See ${AUTOMATION_GUIDE_URL} for how to grant it once.`
+        };
+      case "photos-not-running":
+        return {
+          name,
+          status: "warn",
+          detail: `could not check \u2014 Photos.app is not running (checking would mean launching it). Open Photos and re-run doctor. See ${AUTOMATION_GUIDE_URL}`
+        };
+      default:
+        return {
+          name,
+          status: "warn",
+          detail: `could not determine Automation permission ${who} (status ${a.code ?? "unavailable"}). See ${AUTOMATION_GUIDE_URL}`
+        };
+    }
+  } catch (e) {
+    return {
+      name,
+      status: "warn",
+      detail: `could not run the Automation probe: ${String(e)}. See ${AUTOMATION_GUIDE_URL}`
+    };
+  }
 }
 function formatDoctorReport(r) {
   const icon = (s) => s === "ok" ? "\u2705" : s === "warn" ? "\u26A0\uFE0F " : "\u274C";
@@ -38784,7 +38848,7 @@ registerTool(
 registerTool(
   "doctor",
   {
-    description: "Use when: a tool returns a permission, 'unable to open', or 'write tools are disabled' error, or you want a full setup diagnostic before querying, exporting, or writing.\nReturns: six checks \u2014 Python interpreter (path + version; warns below 3.11), osxphotos install, sidecar mode (persistent vs one-shot, plus last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and \u2014 when enabled \u2014 whether the photoscript backend and Photos.app look usable), Photos library readability, and Full Disk Access \u2014 each reported ok/warn/fail with actionable advice.\nDo not use when: you only need the lightweight is-it-working smoke test \u2014 use health-check instead.",
+    description: "Use when: a tool returns a permission, 'unable to open', or 'write tools are disabled' error, or you want a full setup diagnostic before querying, exporting, or writing.\nReturns: six checks (seven with writes enabled) \u2014 Python interpreter (path + version; warns below 3.11), osxphotos install, sidecar mode (persistent vs one-shot, plus last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and \u2014 when enabled \u2014 whether the photoscript backend and Photos.app look usable), macOS Automation permission for Photos (writes enabled only: granted / denied / not determined, checked without prompting or launching Photos), Photos library readability, and Full Disk Access \u2014 each reported ok/warn/fail with actionable advice.\nDo not use when: you only need the lightweight is-it-working smoke test \u2014 use health-check instead.",
     inputSchema: {},
     outputSchema: {
       healthy: external_exports.boolean().optional(),

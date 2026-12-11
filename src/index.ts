@@ -114,7 +114,7 @@ registerTool(
   {
     description:
       "Use when: a tool returns a permission, 'unable to open', or 'write tools are disabled' error, or you want a full setup diagnostic before querying, exporting, or writing.\n" +
-      "Returns: six checks — Python interpreter (path + version; warns below 3.11), osxphotos install, sidecar mode (persistent vs one-shot, plus last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and — when enabled — whether the photoscript backend and Photos.app look usable), Photos library readability, and Full Disk Access — each reported ok/warn/fail with actionable advice.\n" +
+      "Returns: six checks (seven with writes enabled) — Python interpreter (path + version; warns below 3.11), osxphotos install, sidecar mode (persistent vs one-shot, plus last respawn), the write-tools gate (enabled/disabled, with the opt-in recipe and — when enabled — whether the photoscript backend and Photos.app look usable), macOS Automation permission for Photos (writes enabled only: granted / denied / not determined, checked without prompting or launching Photos), Photos library readability, and Full Disk Access — each reported ok/warn/fail with actionable advice.\n" +
       "Do not use when: you only need the lightweight is-it-working smoke test — use health-check instead.",
     inputSchema: {},
     outputSchema: {
