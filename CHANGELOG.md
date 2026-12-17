@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.2.5] - 2026-12-17
+
+### Changed
+
+- **Bumped `osxphotos` to 0.78.3** (from 0.78.2; supersedes Dependabot #152). Verified in a scratch venv against the real Photos library: `health`, `library-info` and `query` return clean JSON on stdout.
+
 ## [2.2.4] - 2026-12-16
 
 ### Security
