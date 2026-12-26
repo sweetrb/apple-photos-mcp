@@ -164,7 +164,33 @@ it("falls back to local contents without including hidden or deleted copies", ()
   });
 });
 
-it("does not match a hidden-only sibling, a different edit, or different companion media", () => {
+it("includes mixed and hidden-only iCloud pairs on request, never Recently Deleted copies", () => {
+  const mixed = { resources: [[0, 0, 1, "first", 0]] };
+  const hidden = { resources: [[0, 0, 1, "second", 0]], hidden: true };
+  const photos = {
+    A: mixed,
+    B: { ...mixed, hidden: true },
+    C: hidden,
+    D: hidden,
+    E: { ...mixed, intrash: true },
+    F: { ...hidden, intrash: true },
+    G: { hidden: true },
+  };
+  expect(runReader(photos, "find-duplicates")).toMatchObject({
+    groupCount: 0,
+    unverifiedCount: 0,
+  });
+  expect(runReader(photos, "find-duplicates", "--include-hidden")).toMatchObject({
+    groupCount: 2,
+    unverifiedCount: 1,
+    groups: [
+      { uuids: ["A", "B"], photos: [{ hidden: false }, { hidden: true }] },
+      { uuids: ["C", "D"], photos: [{ hidden: true }, { hidden: true }] },
+    ],
+  });
+});
+
+it("does not match a hidden sibling by default, a different edit, or different companion media", () => {
   const path = file("original", "same");
   const one = file("one", "one");
   const two = file("two", "two");

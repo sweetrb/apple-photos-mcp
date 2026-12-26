@@ -1413,7 +1413,7 @@ def cmd_find_duplicates(args):
         # sibling individually and never count the same UUID twice.
         frames = (photo, *photo.burst_photos) if photo.burst else (photo,)
         for p in frames:
-            if not p.intrash and not p.hidden:
+            if not p.intrash and (args.include_hidden or not p.hidden):
                 photos[p.uuid] = p
 
     stored = _resource_fingerprints(db, photos)
@@ -1447,6 +1447,7 @@ def cmd_find_duplicates(args):
                         "width": m.width,
                         "height": m.height,
                         "isMovie": m.ismovie,
+                        "hidden": m.hidden,
                     }
                     for m in members
                 ],
@@ -2414,6 +2415,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("find-duplicates")
     _add_library(p)
     p.add_argument("--limit", type=int, help="Max number of duplicate groups (default 100)")
+    p.add_argument("--include-hidden", action="store_true", help="Compare hidden photos too")
 
     p = sub.add_parser("list-albums")
     _add_library(p)

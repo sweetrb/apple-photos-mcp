@@ -38085,9 +38085,10 @@ var PhotosManager = class {
     return result;
   }
   /** Groups with matching Photos media fingerprints. */
-  async findDuplicates(limit, library) {
+  async findDuplicates(limit, library, includeHidden = false) {
     const args = this.libraryArgs(library);
     if (limit !== void 0) args.push(flagArg("--limit", limit));
+    if (includeHidden) args.push("--include-hidden");
     return this.run("find-duplicates", args, 5 * 60 * 1e3, library);
   }
   async listAlbums(library) {
@@ -39196,7 +39197,10 @@ registerTool(
     description: "Use when: you want to find exact duplicates across the library \u2014 cleaning up after a double import, checking whether files were re-uploaded, or auditing before a migration/export.\nReturns: groupCount, returned, groups (newest first, default limit 100) and unverifiedCount (assets missing a required fingerprint and readable local file). Compares Photos fingerprints of originals, edits and companion media, including iCloud-only items. No downloads.\nDo not use when: you want similar-looking shots. Matching media may have different dates, captions and album memberships.\nSafety: read-only. This server cannot delete photos \u2014 to act on duplicates, quarantine the extra copies into an album (create-album + add-to-album when writes are enabled, otherwise by hand in Photos.app) and review/delete inside Photos.app.",
     inputSchema: {
       ...libraryArg,
-      limit: integerNumber().positive().max(1e4).optional().describe("Max duplicate groups to return (default 100; groupCount reports the total)")
+      limit: integerNumber().positive().max(1e4).optional().describe("Max duplicate groups to return (default 100; groupCount reports the total)"),
+      includeHidden: external_exports.boolean().optional().describe(
+        "Include hidden photos alongside visible ones only if the user asks (default false)"
+      )
     },
     outputSchema: {
       groupCount: external_exports.number().optional(),
@@ -39205,15 +39209,17 @@ registerTool(
       groups: external_exports.array(external_exports.object({}).passthrough()).optional()
     }
   },
-  withErrorHandling(async ({ library, limit }) => {
-    const result = await manager.findDuplicates(limit, library);
+  withErrorHandling(async ({ library, limit, includeHidden }) => {
+    const result = await manager.findDuplicates(limit, library, includeHidden);
     const skipped = result.unverifiedCount ? `
 Skipped ${result.unverifiedCount} asset(s) with incomplete fingerprints and no readable local fallback.` : "";
     if (result.groupCount === 0) {
       return successResponse(`No matching media fingerprints found.${skipped}`, { ...result });
     }
     const lines = result.groups.map((g, i) => {
-      const members2 = g.photos.map((m) => `${m.filename}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`).join(" = ");
+      const members2 = g.photos.map(
+        (m) => `${m.filename}${m.hidden ? " [hidden]" : ""}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`
+      ).join(" = ");
       const date5 = g.photos[0]?.date ?? "?";
       return `${i + 1}. ${g.count}\xD7 ${members2} \u2014 ${date5}
    ${g.uuids.join(", ")}`;

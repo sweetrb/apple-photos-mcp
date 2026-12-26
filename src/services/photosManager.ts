@@ -446,9 +446,14 @@ export class PhotosManager {
   }
 
   /** Groups with matching Photos media fingerprints. */
-  async findDuplicates(limit?: number, library?: string): Promise<DuplicateGroupsResult> {
+  async findDuplicates(
+    limit?: number,
+    library?: string,
+    includeHidden = false
+  ): Promise<DuplicateGroupsResult> {
     const args = this.libraryArgs(library);
     if (limit !== undefined) args.push(flagArg("--limit", limit));
+    if (includeHidden) args.push("--include-hidden");
     // Computing missing fingerprints can take longer than the default 60s.
     return this.run<DuplicateGroupsResult>("find-duplicates", args, 5 * 60 * 1000, library);
   }

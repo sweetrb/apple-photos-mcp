@@ -133,6 +133,7 @@ export interface DuplicateMember {
   width: number | null;
   height: number | null;
   isMovie: boolean;
+  hidden: boolean;
 }
 
 /** One group of assets with matching media fingerprints. */

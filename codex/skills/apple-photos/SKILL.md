@@ -114,7 +114,9 @@ User: "Compare these 20 shots and tell me which to keep"
 ```
 User: "Do I have duplicate photos?"
 → find-duplicates, then get-thumbnail on members to verify visually.
-  Exact duplicates only (Photos' fingerprint). No deletion possible —
+  Photos fingerprints cover iCloud-only copies without downloading them.
+  Report unverifiedCount if nonzero. Matching media may have different
+  captions, dates or album memberships. No deletion possible —
   suggest quarantining extras into an album in Photos.app.
 ```
 
@@ -180,7 +182,7 @@ User: "Import these scans into the family album"
 
 2a. **Prefer `get-thumbnail` over `export` when the user wants to LOOK at a photo.** "Show me", "which is better", "read the text in it" → `get-thumbnail` returns the image inline with nothing written to disk (raise `minSize` to ~1024 for small detail). Reach for `export` only when the user wants actual files on disk.
 
-3. **Hidden photos are excluded by default.** Pass `hidden=true` if the user is looking for them specifically (it returns ONLY hidden photos).
+3. **Hidden photos are excluded by default.** Only when the user asks: `query` with `hidden=true` returns ONLY hidden photos; `find-duplicates` with `includeHidden=true` compares both visible and hidden photos.
 
 4. **System library is the default.** Pass `library` only when the user names a non-default `.photoslibrary` path.
 

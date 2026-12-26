@@ -454,9 +454,10 @@ Find matching media even when dates, filenames or dimensions differ. The server 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `limit` | number | No | Max duplicate groups to return (default `100`, max `10000`; `groupCount` reports the total) |
+| `includeHidden` | boolean | No | Compare hidden photos too, including pairs where one or both copies are hidden (default `false`) |
 | `library` | string | No | Path to a non-default `.photoslibrary` |
 
-**Returns:** `groupCount` (total matching groups), `returned`, and `groups` ordered newest-first — each with the member `uuids` and per-member `filename`, `date`, `size`, `width`/`height`, and `isMovie`. Hidden and Recently Deleted photos are excluded. `unverifiedCount` counts assets skipped because a required fingerprint and readable local file were both unavailable.
+**Returns:** `groupCount` (total matching groups), `returned`, and `groups` ordered newest-first — each with the member `uuids` and per-member `filename`, `date`, `size`, `width`/`height`, `isMovie`, and `hidden`. Recently Deleted photos are always excluded. `unverifiedCount` counts assets skipped because a required fingerprint and readable local file were both unavailable.
 
 **Review before deleting.** This compares fingerprints, not a fresh byte-by-byte download. Different edits or companion files keep copies in separate groups. Matching media can still have different captions, keywords or album memberships. Review them in Photos.app using the [dedupe pattern](#duplicate-cleanup).
 

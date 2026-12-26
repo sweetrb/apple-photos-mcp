@@ -608,6 +608,12 @@ registerTool(
         .max(10000)
         .optional()
         .describe("Max duplicate groups to return (default 100; groupCount reports the total)"),
+      includeHidden: z
+        .boolean()
+        .optional()
+        .describe(
+          "Include hidden photos alongside visible ones only if the user asks (default false)"
+        ),
     },
     outputSchema: {
       groupCount: z.number().optional(),
@@ -616,8 +622,8 @@ registerTool(
       groups: z.array(z.object({}).passthrough()).optional(),
     },
   },
-  withErrorHandling(async ({ library, limit }) => {
-    const result = await manager.findDuplicates(limit, library);
+  withErrorHandling(async ({ library, limit, includeHidden }) => {
+    const result = await manager.findDuplicates(limit, library, includeHidden);
     const skipped = result.unverifiedCount
       ? `\nSkipped ${result.unverifiedCount} asset(s) with incomplete fingerprints and no readable local fallback.`
       : "";
@@ -626,7 +632,10 @@ registerTool(
     }
     const lines = result.groups.map((g, i) => {
       const members = g.photos
-        .map((m) => `${m.filename}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`)
+        .map(
+          (m) =>
+            `${m.filename}${m.hidden ? " [hidden]" : ""}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`
+        )
         .join(" = ");
       const date = g.photos[0]?.date ?? "?";
       return `${i + 1}. ${g.count}× ${members} — ${date}\n   ${g.uuids.join(", ")}`;
