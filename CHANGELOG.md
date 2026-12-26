@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.2.7] - 2026-12-26
+
+### Fixed
+
+- `find-duplicates` compares Photos’ content fingerprints instead of matching dates and dimensions. It can match iCloud-only copies without downloading them, checks edits and companion files, and reports skipped assets in `unverifiedCount`.
+
 ## [2.2.6] - 2026-12-23
 
 ### Security

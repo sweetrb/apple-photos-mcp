@@ -155,7 +155,7 @@ Auto-setup needs Python 3, `pip`, and network access. If any are missing — or 
 | **Batch Details** | `get-photos` fetches full metadata for up to 50 UUIDs in one call |
 | **Selection Bridge** | `get-selected-photos` returns the photos currently selected in the Photos.app window — "act on *these* photos" |
 | **Thumbnails** | `get-thumbnail` returns a photo as an inline viewable image (MCP image content block) from Photos' pre-generated derivatives — see photos without exporting |
-| **Find Duplicates** | `find-duplicates` groups exact duplicates using Photos' own fingerprint detection |
+| **Find Duplicates** | `find-duplicates` compares Photos fingerprints, including iCloud-only media |
 | **List Albums** | All albums with their folder paths and photo counts |
 | **List Folders** | All folders with parent and album/subfolder counts |
 | **List Keywords** | Keywords sorted by usage count |
@@ -449,16 +449,16 @@ Return one photo as an **inline viewable image** — an MCP image content block 
 
 #### `find-duplicates`
 
-Group **exact duplicates** using Photos' own fingerprint-based detection — the same data behind Photos' Duplicates album, no export or hashing required.
+Find matching media even when dates, filenames or dimensions differ. The server compares **Photos’ stored content fingerprints** for originals, edits, Live Photo videos and RAW companions. This works with Optimize Mac Storage: a file need not be local if Photos has its fingerprint. If a fingerprint is missing, the server computes it from the local file when available. It never requests an iCloud download.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `limit` | number | No | Max duplicate groups to return (default `100`, max `10000`; `groupCount` reports the total) |
 | `library` | string | No | Path to a non-default `.photoslibrary` |
 
-**Returns:** `groupCount` (total groups), `returned`, and `groups` ordered newest-first — each with the member `uuids` and per-member `filename`, `date`, `size`, `width`/`height`, and `isMovie`. Hidden and Recently-Deleted photos are never group members.
+**Returns:** `groupCount` (total matching groups), `returned`, and `groups` ordered newest-first — each with the member `uuids` and per-member `filename`, `date`, `size`, `width`/`height`, and `isMovie`. Hidden and Recently Deleted photos are excluded. `unverifiedCount` counts assets skipped because a required fingerprint and readable local file were both unavailable.
 
-**Exact means exact:** the fingerprint matches identical image data only — edited copies, resized versions, and burst siblings will NOT group. Use `get-thumbnail` on a group's members to eyeball them before acting. This server cannot delete photos (Photos exposes no scriptable delete) — to act on duplicates, quarantine the extra copies into an album (`create-album` + `add-to-album` when [writes are enabled](#write-tools-opt-in), otherwise by hand in Photos.app) and review/delete inside Photos.app. See the [dedupe pattern](#duplicate-cleanup).
+**Review before deleting.** This compares fingerprints, not a fresh byte-by-byte download. Different edits or companion files keep copies in separate groups. Matching media can still have different captions, keywords or album memberships. Review them in Photos.app using the [dedupe pattern](#duplicate-cleanup).
 
 ---
 
@@ -734,7 +734,7 @@ User: "Do I have duplicate photos?"
 AI: [calls find-duplicates]
     "312 groups of exact duplicates."
 AI: [calls get-thumbnail on members of the first few groups to verify visually]
-    "Each group is byte-identical — e.g. IMG_3588.HEIC appears twice..."
+    "The media fingerprints match — e.g. IMG_3588.HEIC appears twice..."
 AI: "I can't delete photos (read-only) — collect one copy of each into a
      quarantine album in Photos.app and delete from there."
 ```

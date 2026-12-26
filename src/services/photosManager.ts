@@ -445,12 +445,11 @@ export class PhotosManager {
     return result;
   }
 
-  /** Groups of exact duplicates (Photos' own fingerprint-based detection). */
+  /** Groups with matching Photos media fingerprints. */
   async findDuplicates(limit?: number, library?: string): Promise<DuplicateGroupsResult> {
     const args = this.libraryArgs(library);
     if (limit !== undefined) args.push(flagArg("--limit", limit));
-    // Walking the duplicates adjacency touches every duplicate photo's
-    // properties — give big libraries more room than the default 60s.
+    // Computing missing fingerprints can take longer than the default 60s.
     return this.run<DuplicateGroupsResult>("find-duplicates", args, 5 * 60 * 1000, library);
   }
 

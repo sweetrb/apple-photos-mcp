@@ -11,6 +11,7 @@ no state file configured, construction still refuses (preserving the original
 
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime
 
@@ -27,6 +28,21 @@ class _FakePhotoInfo:
         self.favorite = bool(rec.get("favorite", False))
         self.hidden = bool(rec.get("hidden", False))
         self.ismissing = bool(rec.get("ismissing", False))
+        self.intrash = rec.get("intrash", False)
+        self.fingerprint = rec.get("fingerprint")
+        self.burst = bool(rec.get("siblings"))
+        self.burst_photos = [
+            _FakePhotoInfo(u, other) for u, other in rec.get("siblings", {}).items()
+        ]
+        self.path = rec.get("path")
+        self.original_filesize = rec.get("size")
+        self.hasadjustments = "edited" in rec
+        self.path_edited = rec.get("edited")
+        self.live_photo = "live" in rec
+        self.path_live_photo = rec.get("live")
+        self.path_edited_live_photo = rec.get("editedLive")
+        self.has_raw = "raw" in rec
+        self.path_raw = rec.get("raw")
         self.isphoto = bool(rec.get("isphoto", True))
         self.ismovie = bool(rec.get("ismovie", False))
         self.width = rec.get("width")
@@ -62,6 +78,20 @@ class PhotosDB:
         self.folders = []
         self.keywords = []
         self.persons = []
+
+    def execute(self, sql):
+        # Exercise the actual resource query, including the asset join and
+        # handling of older catalogs without a resource table.
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE ZASSET (Z_PK, ZUUID)")
+        if any("resources" in rec for rec in self._photos.values()):
+            db.execute("""CREATE TABLE ZINTERNALRESOURCE
+                (ZASSET, ZRESOURCETYPE, ZVERSION, ZDATASTORESUBTYPE, ZFINGERPRINT, ZTRASHEDSTATE)""")
+            for pk, (uuid, rec) in enumerate(self._photos.items()):
+                db.execute("INSERT INTO ZASSET VALUES (?,?)", (pk, uuid))
+                for resource in rec.get("resources", []):
+                    db.execute("INSERT INTO ZINTERNALRESOURCE VALUES (?,?,?,?,?,?)", (pk, *resource))
+        return db.execute(sql)
 
     def photos(self, uuid=None, intrash=False):
         if intrash:

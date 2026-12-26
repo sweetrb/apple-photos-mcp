@@ -43,6 +43,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -1325,37 +1326,113 @@ def cmd_get_thumbnail(args):
     }
 
 
-def cmd_find_duplicates(args):
-    """Group exact duplicates (Photos' own fingerprint-based detection).
+# (resource type, version, datastore subtype) in Photos.sqlite. Match full
+# resources only: a movie can also have a still preview, and the same asset
+# can have several smaller derivatives with their own fingerprints.
+_MEDIA_ROLES = {
+    (0, 0, 1): "path",
+    (1, 0, 1): "path",
+    (0, 2, 2): "path_edited",
+    (1, 2, 16): "path_edited",
+    (4, 0, 17): "path_raw",
+    (3, 0, 18): "path_live_photo",
+    (3, 2, 19): "path_edited_live_photo",
+}
 
-    Grouping walks the PhotoInfo.duplicates adjacency instead of the exposed
-    `fingerprint` attribute — on newer Photos versions (macOS 15+) fingerprint
-    reads as None even though duplicate detection works. Hidden photos are
-    excluded (same privacy contract as query); photos in Recently Deleted are
-    never group members."""
-    db = _open_db(args.library)
-    photos = db.query(QueryOptions(duplicate=True, not_hidden=True))
-    live = {p.uuid: p for p in photos}
 
-    seen: set[str] = set()
-    groups = []
-    for p in photos:
-        if p.uuid in seen:
+def _resource_fingerprints(db, photos):
+    """Read the same read-only snapshot as PhotoInfo, once for the whole library."""
+    assets = "ZGENERICASSET" if db.photos_version == 5 else "ZASSET"
+    try:
+        rows = db.execute(f"""
+            SELECT a.ZUUID, r.ZRESOURCETYPE, r.ZVERSION, r.ZDATASTORESUBTYPE, r.ZFINGERPRINT
+            FROM ZINTERNALRESOURCE r JOIN {assets} a ON a.Z_PK = r.ZASSET
+            WHERE r.ZFINGERPRINT <> '' AND r.ZTRASHEDSTATE = 0
+              AND r.ZDATASTORESUBTYPE IN (1, 2, 16, 17, 18, 19)
+        """)
+    except sqlite3.OperationalError as exc:
+        # Older schemas may only expose PhotoInfo.fingerprint and local files.
+        if str(exc).startswith(("no such table:", "no such column:")):
+            return {}
+        raise
+
+    stored = {}
+    for uuid, kind, version, subtype, value in rows:
+        photo = photos.get(uuid)
+        role = _MEDIA_ROLES.get((kind, version, subtype))
+        if photo is None or role is None:
             continue
-        # Connected component over the duplicates relation, restricted to
-        # live (non-trashed, non-hidden) photos.
-        members = []
-        stack = [p]
-        seen.add(p.uuid)
-        while stack:
-            cur = stack.pop()
-            members.append(cur)
-            for d in cur.duplicates:
-                if d.uuid in live and d.uuid not in seen:
-                    seen.add(d.uuid)
-                    stack.append(live[d.uuid])
+        if kind in (0, 1) and (kind == 1) != photo.ismovie:
+            continue
+        key = (uuid, role)
+        if stored.setdefault(key, value) != value:
+            stored[key] = None  # conflicting rows: do not pick one by row order
+    return stored
+
+
+def _media_signature(photo, stored) -> tuple | None:
+    """Require the same original, edits and companion media, not just the same still."""
+    roles = ["path"]
+    if photo.hasadjustments:
+        roles.append("path_edited")
+    if photo.live_photo:
+        roles.append("path_live_photo")
+        if photo.hasadjustments:
+            roles.append("path_edited_live_photo")
+    if photo.has_raw:
+        roles.append("path_raw")
+
+    signature = []
+    for role in roles:
+        value = stored.get((photo.uuid, role))
+        if not value and role == "path":
+            value = photo.fingerprint
+        if not value:
+            path = getattr(photo, role)
+            if not path:
+                return None
+            # Use Photos' own algorithm so a local fallback can match a stored
+            # iCloud fingerprint. Only load the native framework when needed.
+            from osxphotos.fingerprint import fingerprint
+
+            value = fingerprint(path)
+            if not value:
+                return None
+        signature.append((role, value))
+    return tuple(signature)
+
+
+def cmd_find_duplicates(args):
+    """osxphotos' duplicate query filters by dates and dimensions, not content."""
+    db = _open_db(args.library)
+    photos = {}
+    for photo in db.photos(intrash=False):
+        if photo.uuid in photos:
+            continue
+        # photos() omits unselected burst frames. Apply visibility to each
+        # sibling individually and never count the same UUID twice.
+        frames = (photo, *photo.burst_photos) if photo.burst else (photo,)
+        for p in frames:
+            if not p.intrash and not p.hidden:
+                photos[p.uuid] = p
+
+    stored = _resource_fingerprints(db, photos)
+    verified = {}
+    unverified = 0
+    for p in photos.values():
+        try:
+            signature = _media_signature(p, stored)
+        except OSError:
+            signature = None
+        if signature is None:
+            unverified += 1
+            continue
+        verified.setdefault(signature, []).append(p)
+
+    groups = []
+    for members in verified.values():
         if len(members) < 2:
-            continue  # its only duplicate is hidden or already in the trash
+            continue
         members.sort(key=_date_sort_key, reverse=True)
         groups.append(
             {
@@ -1382,7 +1459,10 @@ def cmd_find_duplicates(args):
     total = len(groups)
     limit = args.limit if args.limit and args.limit > 0 else 100
     page = groups[:limit]
-    return {"groupCount": total, "returned": len(page), "groups": page}
+    return {
+        "groupCount": total, "returned": len(page), "groups": page,
+        "unverifiedCount": unverified,
+    }
 
 
 def cmd_list_albums(args):

@@ -135,7 +135,7 @@ export interface DuplicateMember {
   isMovie: boolean;
 }
 
-/** One group of exact duplicates (Photos fingerprint match). */
+/** One group of assets with matching media fingerprints. */
 export interface DuplicateGroup {
   uuids: string[];
   count: number;
@@ -144,8 +144,10 @@ export interface DuplicateGroup {
 
 /** Result of the find-duplicates command. */
 export interface DuplicateGroupsResult {
-  /** Total number of duplicate groups in the library (before the limit). */
+  /** Total matching groups before the limit. */
   groupCount: number;
+  /** Assets missing a required fingerprint and a readable local fallback. */
+  unverifiedCount: number;
   /** Number of groups in this response. */
   returned: number;
   groups: DuplicateGroup[];

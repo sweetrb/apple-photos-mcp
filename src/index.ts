@@ -598,8 +598,8 @@ registerTool(
   {
     description:
       "Use when: you want to find exact duplicates across the library — cleaning up after a double import, checking whether files were re-uploaded, or auditing before a migration/export.\n" +
-      "Returns: groupCount (total duplicate groups found), returned (groups in this response, capped at limit, default 100), and groups ordered newest-first — each with the member UUIDs plus per-member filename, date, size, dimensions, and movie flag. Use get-thumbnail on members to eyeball a group before acting on it.\n" +
-      "Do not use when: you're looking for near-duplicates or similar shots — Photos' fingerprint matches EXACT duplicates (identical image data) only; edited copies, resized versions, and burst siblings will NOT group.\n" +
+      "Returns: groupCount, returned, groups (newest first, default limit 100) and unverifiedCount (assets missing a required fingerprint and readable local file). Compares Photos fingerprints of originals, edits and companion media, including iCloud-only items. No downloads.\n" +
+      "Do not use when: you want similar-looking shots. Matching media may have different dates, captions and album memberships.\n" +
       "Safety: read-only. This server cannot delete photos — to act on duplicates, quarantine the extra copies into an album (create-album + add-to-album when writes are enabled, otherwise by hand in Photos.app) and review/delete inside Photos.app.",
     inputSchema: {
       ...libraryArg,
@@ -611,18 +611,18 @@ registerTool(
     },
     outputSchema: {
       groupCount: z.number().optional(),
+      unverifiedCount: z.number().optional(),
       returned: z.number().optional(),
       groups: z.array(z.object({}).passthrough()).optional(),
     },
   },
   withErrorHandling(async ({ library, limit }) => {
     const result = await manager.findDuplicates(limit, library);
+    const skipped = result.unverifiedCount
+      ? `\nSkipped ${result.unverifiedCount} asset(s) with incomplete fingerprints and no readable local fallback.`
+      : "";
     if (result.groupCount === 0) {
-      return successResponse("No exact duplicates found.", {
-        groupCount: 0,
-        returned: 0,
-        groups: [],
-      });
+      return successResponse(`No matching media fingerprints found.${skipped}`, { ...result });
     }
     const lines = result.groups.map((g, i) => {
       const members = g.photos
@@ -635,7 +635,7 @@ registerTool(
       result.groupCount > result.returned
         ? `Found ${result.groupCount} duplicate group(s), returning the first ${result.returned} (raise limit for more):`
         : `Found ${result.groupCount} duplicate group(s):`;
-    return successResponse(`${header}\n\n${lines.join("\n")}`, { ...result });
+    return successResponse(`${header}${skipped}\n\n${lines.join("\n")}`, { ...result });
   }, "find-duplicates")
 );
 

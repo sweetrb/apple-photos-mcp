@@ -385,7 +385,9 @@ describe("PhotosManager", () => {
 
   describe("findDuplicates", () => {
     it("passes --limit and a 5-minute sidecar timeout", async () => {
-      runMock.mockResolvedValue({ data: { groupCount: 0, returned: 0, groups: [] } });
+      runMock.mockResolvedValue({
+        data: { groupCount: 0, unverifiedCount: 0, returned: 0, groups: [] },
+      });
       await manager.findDuplicates(50);
       const [command, args, timeout] = runMock.mock.calls[0];
       expect(command).toBe("find-duplicates");
@@ -396,6 +398,7 @@ describe("PhotosManager", () => {
     it("passes no args by default and returns groups verbatim", async () => {
       const data = {
         groupCount: 1,
+        unverifiedCount: 2,
         returned: 1,
         groups: [{ uuids: ["AAAA-1111", "BBBB-2222"], count: 2, photos: [] }],
       };
