@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.2.8] - 2026-12-27
+
+### Fixed
+
+- Read tools called without `library` no longer fail when the host cannot read Photos.app's "last opened library" preference. The server falls back to the system library. Thanks @christophebe for the diagnosis and patch (#158).
+
 ## [2.2.7] - 2026-12-26
 
 ### Added

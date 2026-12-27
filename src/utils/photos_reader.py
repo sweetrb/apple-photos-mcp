@@ -541,7 +541,18 @@ def _parse_db(library: str | None) -> PhotosDB:
     if library:
         path = Path(library).expanduser().resolve()
         return PhotosDB(dbfile=str(path))
-    return PhotosDB()
+    try:
+        return PhotosDB()
+    except FileNotFoundError:
+        # osxphotos finds the default library through Photos.app's "last
+        # opened" plist, which some hosts are not allowed to read (#158). The
+        # system library is recorded elsewhere, so try that before giving up.
+        from osxphotos.utils import get_system_library_path
+
+        system_library = get_system_library_path()
+        if not system_library:
+            raise
+        return PhotosDB(dbfile=str(Path(system_library).expanduser().resolve()))
 
 
 def _store_db(

@@ -57,6 +57,9 @@ class PhotosDB:
         state_path = os.environ.get("FAKE_PHOTOSCRIPT_STATE")
         if not state_path:
             raise RuntimeError("fake osxphotos: reads are unavailable in this test harness")
+        # An unreadable "last opened library" plist breaks default discovery.
+        if dbfile is None and os.environ.get("FAKE_DEFAULT_LIBRARY_UNREADABLE"):
+            raise FileNotFoundError("Could not get path to photo library database")
         # Simulated parse cost. The PhotosDB cache exists to amortize exactly
         # this, so the cache tests need it to be observably non-zero.
         delay = os.environ.get("FAKE_PHOTOSDB_PARSE_DELAY_S")
@@ -72,6 +75,7 @@ class PhotosDB:
         # Minimal stat surface so library-info — the cheapest command that
         # goes through _open_db, and so the natural probe for cache tests —
         # can run against the fake.
+        self.dbfile = dbfile
         self.db_version = "0-fake"
         self.photos_version = "0-fake"
         self.albums = []
