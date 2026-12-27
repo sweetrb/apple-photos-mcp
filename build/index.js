@@ -38084,10 +38084,11 @@ var PhotosManager = class {
     }
     return result;
   }
-  /** Groups of exact duplicates (Photos' own fingerprint-based detection). */
-  async findDuplicates(limit, library) {
+  /** Groups with matching Photos media fingerprints. */
+  async findDuplicates(limit, library, includeHidden = false) {
     const args = this.libraryArgs(library);
     if (limit !== void 0) args.push(flagArg("--limit", limit));
+    if (includeHidden) args.push("--include-hidden");
     return this.run("find-duplicates", args, 5 * 60 * 1e3, library);
   }
   async listAlbums(library) {
@@ -39193,34 +39194,38 @@ ${lines.join("\n")}`,
 registerTool(
   "find-duplicates",
   {
-    description: "Use when: you want to find exact duplicates across the library \u2014 cleaning up after a double import, checking whether files were re-uploaded, or auditing before a migration/export.\nReturns: groupCount (total duplicate groups found), returned (groups in this response, capped at limit, default 100), and groups ordered newest-first \u2014 each with the member UUIDs plus per-member filename, date, size, dimensions, and movie flag. Use get-thumbnail on members to eyeball a group before acting on it.\nDo not use when: you're looking for near-duplicates or similar shots \u2014 Photos' fingerprint matches EXACT duplicates (identical image data) only; edited copies, resized versions, and burst siblings will NOT group.\nSafety: read-only. This server cannot delete photos \u2014 to act on duplicates, quarantine the extra copies into an album (create-album + add-to-album when writes are enabled, otherwise by hand in Photos.app) and review/delete inside Photos.app.",
+    description: "Use when: you want to find exact duplicates across the library \u2014 cleaning up after a double import, checking whether files were re-uploaded, or auditing before a migration/export.\nReturns: groupCount, returned, groups (newest first, default limit 100) and unverifiedCount (assets missing a required fingerprint and readable local file). Compares Photos fingerprints of originals, edits and companion media, including iCloud-only items. No downloads.\nDo not use when: you want similar-looking shots. Matching media may have different dates, captions and album memberships.\nSafety: read-only. This server cannot delete photos \u2014 to act on duplicates, quarantine the extra copies into an album (create-album + add-to-album when writes are enabled, otherwise by hand in Photos.app) and review/delete inside Photos.app.",
     inputSchema: {
       ...libraryArg,
-      limit: integerNumber().positive().max(1e4).optional().describe("Max duplicate groups to return (default 100; groupCount reports the total)")
+      limit: integerNumber().positive().max(1e4).optional().describe("Max duplicate groups to return (default 100; groupCount reports the total)"),
+      includeHidden: external_exports.boolean().optional().describe(
+        "Include hidden photos alongside visible ones only if the user asks (default false)"
+      )
     },
     outputSchema: {
       groupCount: external_exports.number().optional(),
+      unverifiedCount: external_exports.number().optional(),
       returned: external_exports.number().optional(),
       groups: external_exports.array(external_exports.object({}).passthrough()).optional()
     }
   },
-  withErrorHandling(async ({ library, limit }) => {
-    const result = await manager.findDuplicates(limit, library);
+  withErrorHandling(async ({ library, limit, includeHidden }) => {
+    const result = await manager.findDuplicates(limit, library, includeHidden);
+    const skipped = result.unverifiedCount ? `
+Skipped ${result.unverifiedCount} asset(s) with incomplete fingerprints and no readable local fallback.` : "";
     if (result.groupCount === 0) {
-      return successResponse("No exact duplicates found.", {
-        groupCount: 0,
-        returned: 0,
-        groups: []
-      });
+      return successResponse(`No matching media fingerprints found.${skipped}`, { ...result });
     }
     const lines = result.groups.map((g, i) => {
-      const members2 = g.photos.map((m) => `${m.filename}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`).join(" = ");
+      const members2 = g.photos.map(
+        (m) => `${m.filename}${m.hidden ? " [hidden]" : ""}${m.size != null ? ` (${Math.round(m.size / 1024)} KB)` : ""}`
+      ).join(" = ");
       const date5 = g.photos[0]?.date ?? "?";
       return `${i + 1}. ${g.count}\xD7 ${members2} \u2014 ${date5}
    ${g.uuids.join(", ")}`;
     });
     const header = result.groupCount > result.returned ? `Found ${result.groupCount} duplicate group(s), returning the first ${result.returned} (raise limit for more):` : `Found ${result.groupCount} duplicate group(s):`;
-    return successResponse(`${header}
+    return successResponse(`${header}${skipped}
 
 ${lines.join("\n")}`, { ...result });
   }, "find-duplicates")
