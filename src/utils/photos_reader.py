@@ -1559,6 +1559,7 @@ def cmd_export(args):
 
     exported: list[str] = []
     skipped: list[dict] = []
+    incomplete: list[dict] = []
 
     # PhotosDB.photos() silently drops UUIDs it doesn't know (and photos in
     # Recently Deleted, since intrash=False). Report every requested UUID that
@@ -1577,6 +1578,7 @@ def cmd_export(args):
             "skippedCount": len(skipped),
             "exported": [],
             "skipped": skipped,
+            "incomplete": incomplete,
         }
 
     dest = Path(args.dest).expanduser().resolve()
@@ -1640,6 +1642,16 @@ def cmd_export(args):
 
             if paths:
                 exported.extend(paths)
+                # osxphotos silently omits a paired video it can't resolve, so
+                # judge a live export by what was actually written.
+                if (
+                    args.live
+                    and p.live_photo
+                    and not any(Path(x).suffix.lower() in (".mov", ".mp4") for x in paths)
+                ):
+                    incomplete.append(
+                        {"uuid": p.uuid, "missing": "live photo video not exported"}
+                    )
             else:
                 skipped.append(
                     {
@@ -1664,6 +1676,7 @@ def cmd_export(args):
         "skippedCount": len(skipped),
         "exported": exported,
         "skipped": skipped,
+        "incomplete": incomplete,
     }
 
 

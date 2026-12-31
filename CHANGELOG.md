@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.2.10] - 2026-12-31
+
+### Fixed
+
+- `export` with `live: true` no longer reports a Live Photo as fully exported when only the still was written. The affected UUIDs are listed in a new `incomplete` field. Thanks @senaru for the report (#162).
+
 ## [2.2.9] - 2026-12-30
 ### Changed
 - Bumped the bundled `@modelcontextprotocol/sdk` from 1.32.2 to 1.32.3, which caps the number of validation issues collected per array or record. Dev dependencies: typescript-eslint 8.77.0, globals 17.15.1.

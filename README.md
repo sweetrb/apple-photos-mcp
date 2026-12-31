@@ -551,7 +551,7 @@ Export one or more photos by UUID to a destination directory.
 }
 ```
 
-**Returns:** Destination path, count of files exported, count skipped, list of exported file paths, and a per-UUID reason for every skip (file already exists, UUID not found / in Recently Deleted, iCloud download failed, ...). Every requested UUID is accounted for in `exported` + `skipped`. Note that `export` reads the main library only: a photo in Recently Deleted is skipped with `UUID not found (deleted or in trash)` even though `get-photo` still resolves it (that tool falls back to the trash).
+**Returns:** With `live: true`, a Live Photo whose still was written without its video is listed in `incomplete` (by UUID) — it still counts as exported. Also returns the destination path, count of files exported, count skipped, list of exported file paths, and a per-UUID reason for every skip (file already exists, UUID not found / in Recently Deleted, iCloud download failed, ...). Every requested UUID is accounted for in `exported` + `skipped`. Note that `export` reads the main library only: a photo in Recently Deleted is skipped with `UUID not found (deleted or in trash)` even though `get-photo` still resolves it (that tool falls back to the trash).
 
 **Destination allowlist:** the destination is canonicalized (leading `~` expanded, `..` normalized, symlinks resolved — including a not-yet-existing final directory) and must land under the home directory, `/tmp`, `/private/tmp`, or `/Volumes`. The check is segment-aware (`/Volumesx` does not pass as `/Volumes`), and the canonical path is what's exported into, so a symlink under an allowed root can't redirect the write outside it.
 
