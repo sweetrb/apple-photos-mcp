@@ -755,7 +755,7 @@ registerTool(
   {
     description:
       "Use when: you want to copy one or more photos (by UUID, typically from query) out to a destination directory on disk. By default exports the original; set edited=true for the edited version, live=true to also include the live-photo video, raw=true to also include the raw image. Large batches report per-photo MCP progress notifications when the request carries a progressToken.\n" +
-      "Returns: the destination path, counts of files exported and skipped, the exported file paths, and a per-UUID reason for anything skipped (e.g. file already exists at the destination, UUID not found / in trash, iCloud download failed).\n" +
+      "Returns: the destination path, counts of files exported and skipped, the exported file paths, and a per-UUID reason for anything skipped (e.g. file already exists at the destination, UUID not found / in trash, iCloud download failed). With live=true, any Live Photo whose still was written without its video is listed under incomplete.\n" +
       "Do not use when: you only need metadata or file paths rather than copies on disk — use get-photo; or you're still figuring out which photos to export — use query first.\n" +
       "Safety: the only side-effecting tool on the read path — it writes files into the destination directory (created if missing); the opt-in write tools (APPLE_PHOTOS_MCP_ENABLE_WRITES=1) can also modify the library, but nothing else here writes anywhere. dest must resolve (after expanding ~ and following symlinks) to a path under your home directory, /tmp, /private/tmp, or /Volumes; anything else is rejected. With overwrite=true it OVERWRITES existing files of the same name in place; without it, existing files are skipped and reported per-UUID. If an original isn't on disk (iCloud 'Optimize Mac Storage'), the export falls back to driving Photos.app via AppleScript to download it on demand — this is slow for large batches and requires Photos.app installed, signed in to iCloud, and Automation permission granted.",
     inputSchema: {
@@ -780,6 +780,7 @@ registerTool(
       skippedCount: z.number().optional(),
       exported: z.array(z.string()).optional(),
       skipped: z.array(z.object({}).passthrough()).optional(),
+      incomplete: z.array(z.object({}).passthrough()).optional(),
     },
   },
   withErrorHandling(async ({ library, uuid, dest, edited, live, raw, overwrite }, extra) => {
@@ -858,6 +859,9 @@ registerTool(
     }
     if (result.skipped.length) {
       lines.push("", "Skipped:", ...result.skipped.map((s) => `  ${s.uuid}: ${s.error}`));
+    }
+    if (result.incomplete?.length) {
+      lines.push("", "Incomplete:", ...result.incomplete.map((i) => `  ${i.uuid}: ${i.missing}`));
     }
     return successResponse(lines.join("\n"), { ...result });
   }, "export")
