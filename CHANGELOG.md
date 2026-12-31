@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.2.9] - 2026-12-30
+### Changed
+- Bumped the bundled `@modelcontextprotocol/sdk` from 1.32.2 to 1.32.3, which caps the number of validation issues collected per array or record. Dev dependencies: typescript-eslint 8.77.0, globals 17.15.1.
+
 ## [2.2.8] - 2026-12-27
 
 ### Fixed
