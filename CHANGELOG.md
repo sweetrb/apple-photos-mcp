@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Optional, locally built PhotoKit helper for headless export of missing Shared Album Live Photo resources. Downloads have per-resource deadlines and report failures in `incomplete`. The `doctor` tool reports setup and authorization status (#162).
+
 ## [2.2.10] - 2026-12-31
 
 ### Fixed

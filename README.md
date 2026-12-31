@@ -551,13 +551,21 @@ Export one or more photos by UUID to a destination directory.
 }
 ```
 
-**Returns:** With `live: true`, a Live Photo whose still was written without its video is listed in `incomplete` (by UUID) — it still counts as exported. Also returns the destination path, count of files exported, count skipped, list of exported file paths, and a per-UUID reason for every skip (file already exists, UUID not found / in Recently Deleted, iCloud download failed, ...). Every requested UUID is accounted for in `exported` + `skipped`. Note that `export` reads the main library only: a photo in Recently Deleted is skipped with `UUID not found (deleted or in trash)` even though `get-photo` still resolves it (that tool falls back to the trash).
+**Returns:** With `live: true`, a Live Photo whose still was written without its video is listed in `incomplete` (by UUID) — it still counts as exported. Also returns the destination path, count of files exported, count skipped, list of exported file paths, and a per-UUID reason for every skip (file already exists, UUID not found / in Recently Deleted, iCloud download failed, ...). The optional PhotoKit path also uses `incomplete` for a failed resource when no component was written. Note that `export` reads the main library only: a photo in Recently Deleted is skipped with `UUID not found (deleted or in trash)` even though `get-photo` still resolves it (that tool falls back to the trash).
 
 **Destination allowlist:** the destination is canonicalized (leading `~` expanded, `..` normalized, symlinks resolved — including a not-yet-existing final directory) and must land under the home directory, `/tmp`, `/private/tmp`, or `/Volumes`. The check is segment-aware (`/Volumesx` does not pass as `/Volumes`), and the canonical path is what's exported into, so a symlink under an allowed root can't redirect the write outside it.
 
 **Filename collisions:** Files keep the photo's original filename. If a file of that name already exists at the destination and `overwrite` is not set, the photo is skipped with reason `already exists at destination` — re-running an export never creates `IMG_1234 (1).jpg`-style duplicates. Pass `overwrite: true` to replace in place.
 
 **iCloud-only originals:** If a photo's original isn't on disk (Photos is using "Optimize Mac Storage"), the export automatically falls back to Photos.app via AppleScript, which downloads the original on demand — same behavior as opening the photo in Photos. This is slower than a direct file copy; expect waits proportional to download size for large batches. Photos that genuinely can't be exported (e.g. `edited=true` requested but no edits exist) are still skipped with a per-UUID reason.
+
+**Opt-in PhotoKit downloads for Shared Album Live Photos**
+
+1. From the repository or installed package, run `bash scripts/setup-photokit.sh` on the Mac that runs the server. The setup uses the Xcode command-line tools to build and sign a local helper in `~/Applications`. Approve Photos access for **Apple Photos MCP PhotoKit**. To install elsewhere, set `APPLE_PHOTOS_MCP_PHOTOKIT_APP` to the same absolute app path during setup and in the server environment.
+2. Set `APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT=1` in the server environment and restart the server. Run `doctor` to see the helper's build and Photos authorization status.
+3. Call `export` with `live: true` for an original Live Photo in a Shared Album in the system library, leaving `edited` and `raw` unset. PhotoKit runs headlessly for missing resources, with a separate deadline for each still or video request.
+
+If a resource times out, the result lists the affected UUID and reason in `incomplete`. Retry just that UUID in the same destination with `overwrite` left off to fill in a missing companion alongside an existing exported still.
 
 **Progress notifications:** For batch exports, the server emits one MCP progress notification per photo (`progress`/`total` plus a `message` naming the file being exported) when the client's request includes a `progressToken` — so hosts that surface progress can show a live counter instead of a silent multi-minute call. Clients that don't send a token simply get the final result, as before. (Progress requires the persistent sidecar; in the rare one-shot fallback mode the export still works but reports no intermediate progress.)
 

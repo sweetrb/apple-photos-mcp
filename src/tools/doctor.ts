@@ -18,6 +18,7 @@ import type { PhotosManager } from "../services/photosManager.js";
 import {
   checkAutomation,
   checkDependencies,
+  checkPhotoKit,
   checkPhotoscript,
   getPythonInfo,
   getSidecarInfo,
@@ -203,6 +204,27 @@ export async function runDoctor(manager: PhotosManager): Promise<DoctorReport> {
   //     a bogus "Photo not found" (#147).
   if (writesEnabled()) {
     checks.push(await automationCheck());
+  }
+
+  // The helper checks its own authorization without opening Photos or prompting.
+  try {
+    const { enabled, built, authorization } = await checkPhotoKit();
+    const setup = "Run bash scripts/setup-photokit.sh to build and authorize the helper.";
+    const access = built ? `built, Photos access ${authorization}` : "not built";
+    const usable = built && ["authorized", "limited"].includes(authorization);
+    checks.push({
+      name: "photokit",
+      status: enabled && !usable ? "warn" : "ok",
+      detail: enabled
+        ? `enabled — ${access}.${usable ? "" : ` ${setup}`}`
+        : `disabled — ${access}. Set APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT=1 to opt in.`,
+    });
+  } catch (e) {
+    checks.push({
+      name: "photokit",
+      status: "warn",
+      detail: `could not check helper: ${String(e)}`,
+    });
   }
 
   // 5. Photos library reachability. We remember whether it was a permission

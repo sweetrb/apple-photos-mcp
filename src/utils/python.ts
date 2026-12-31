@@ -781,6 +781,18 @@ export async function checkAutomation(): Promise<AutomationStatus> {
   };
 }
 
+/** Non-prompting probe of the optional helper's own macOS Photos grant. */
+export async function checkPhotoKit(): Promise<{
+  enabled: boolean;
+  built: boolean;
+  authorization: string;
+}> {
+  const stdout = await execFileAsync(resolvePython(), [getScriptPath(), "photokit-status"], {
+    timeout: 12_000,
+  });
+  return JSON.parse(stdout.trim());
+}
+
 /**
  * Probe that osxphotos is importable by the resolved interpreter. Ungated (no
  * Photos DB access; sub-second), so doctor/health-check can classify a missing

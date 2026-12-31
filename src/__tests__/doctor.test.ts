@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../utils/python.js", () => ({
   checkAutomation: vi.fn(),
   checkDependencies: vi.fn(),
+  checkPhotoKit: vi.fn(),
   checkPhotoscript: vi.fn(),
   getPythonInfo: vi.fn(),
   getSidecarInfo: vi.fn(),
@@ -13,6 +14,7 @@ import { runDoctor, formatDoctorReport } from "../tools/doctor.js";
 import {
   checkAutomation,
   checkDependencies,
+  checkPhotoKit,
   checkPhotoscript,
   getPythonInfo,
   getSidecarInfo,
@@ -21,6 +23,7 @@ import {
 import type { PhotosManager } from "../services/photosManager.js";
 import type { LibraryInfo } from "../types.js";
 
+const photoKitMock = vi.mocked(checkPhotoKit);
 const checkMock = vi.mocked(checkDependencies);
 const photoscriptMock = vi.mocked(checkPhotoscript);
 const automationMock = vi.mocked(checkAutomation);
@@ -59,6 +62,11 @@ const persistentInfo = {
 describe("runDoctor", () => {
   beforeEach(() => {
     checkMock.mockReset();
+    photoKitMock.mockReset().mockResolvedValue({
+      enabled: false,
+      built: false,
+      authorization: "unknown",
+    });
     pythonInfoMock.mockReset();
     sidecarInfoMock.mockReset();
     sidecarInfoMock.mockReturnValue(persistentInfo);
@@ -71,6 +79,20 @@ describe("runDoctor", () => {
     photoscriptMock.mockReset();
     photoscriptMock.mockResolvedValue({ ok: true, message: "photoscript 0.5.3 available" });
     delete process.env.APPLE_PHOTOS_MCP_ENABLE_WRITES;
+  });
+
+  it.each([
+    { enabled: false, built: false, authorization: "unknown", status: "ok", detail: "not built" },
+    { enabled: true, built: true, authorization: "authorized", status: "ok", detail: "authorized" },
+    { enabled: true, built: true, authorization: "denied", status: "warn", detail: "denied" },
+  ])("reports PhotoKit build and authorization state ($detail)", async (fixture) => {
+    photoKitMock.mockResolvedValue(fixture);
+    const result = await runDoctor(fakeManager(() => healthyLibrary));
+    expect(result.checks).toContainEqual({
+      name: "photokit",
+      status: fixture.status,
+      detail: expect.stringContaining(fixture.detail),
+    });
   });
 
   it("reports healthy when python, osxphotos, and the library are all fine", async () => {
