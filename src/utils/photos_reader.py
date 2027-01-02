@@ -1642,6 +1642,21 @@ def _photokit_for_library(db) -> Path | None:
     return None
 
 
+def _shared_live_export_ids(db, photos) -> set[str]:
+    shared = {p.uuid for p in photos if p.live_photo and p.shared}
+    unresolved = {p.uuid for p in photos if p.live_photo} - shared
+    if unresolved:
+        # Modern iCloud Shared Album assets can be indexed by UUID without
+        # osxphotos' legacy shared flag. Check actual album membership.
+        shared.update(
+            p.uuid
+            for album in db.album_info_shared
+            for p in album.photos
+            if p.uuid in unresolved
+        )
+    return shared
+
+
 # Leave ten minutes of the MCP export timeout for local exports and the reply.
 _PHOTOKIT_BATCH_SECONDS = 20 * 60
 
@@ -1767,6 +1782,7 @@ def cmd_export(args):
         if _photokit_enabled() and args.live and not args.edited and not args.raw
         else None
     )
+    shared_live_ids = _shared_live_export_ids(db, matches) if photokit else set()
 
     def _do_export(p, use_photos_export: bool):
         # increment=False: with overwrite unset, a name collision raises
@@ -1805,7 +1821,7 @@ def cmd_export(args):
             done=i, total=total, current=p.original_filename or p.uuid, uuid=p.uuid
         )
         try:
-            if photokit and p.shared and p.live_photo:
+            if photokit and p.uuid in shared_live_ids:
                 paths = None
                 if p.path and p.path_live_photo:
                     try:

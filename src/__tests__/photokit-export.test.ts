@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory() as folder:
         target.write_bytes(b"existing")
     first = SimpleNamespace(
         uuid=first_uuid, original_filename="IMG_0001.HEIC",
-        shared=True, live_photo=True, path=str(still), path_live_photo=None,
+        shared=scenario not in {"modern-shared-album", "ordinary-live-photo"},
+        live_photo=True, path=str(still), path_live_photo=None,
     )
     def ordinary_export(dest, **options):
         assert options["live_photo"] and not options["use_photos_export"]
@@ -112,7 +113,10 @@ with tempfile.TemporaryDirectory() as folder:
             clock[0] = bridge["_PHOTOKIT_BATCH_SECONDS"] - 30
         return [assets[u] for u in uuid]
 
-    db = SimpleNamespace(library_path=library, photos=get_assets)
+    db = SimpleNamespace(
+        library_path=library, photos=get_assets,
+        album_info_shared=[SimpleNamespace(photos=[first])] if scenario == "modern-shared-album" else [],
+    )
     env = {
         "APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT": "0" if scenario == "disabled" else "1",
         "FAKE_SYSTEM_LIBRARY": str(root / "system"),
@@ -170,6 +174,15 @@ describe("Shared Album Live Photo export", () => {
       incomplete: [],
       attempts: [[firstUuid, "motion"]],
       still: "original still",
+    });
+  });
+
+  it("uses Shared Album membership when the legacy shared flag is false", () => {
+    expect(run("modern-shared-album")).toMatchObject({
+      exported: ["IMG_0001.jpeg", "IMG_0001.mov"],
+      skipped: [],
+      incomplete: [],
+      attempts: [[firstUuid, "motion"]],
     });
   });
 
@@ -281,7 +294,7 @@ describe("Shared Album Live Photo export", () => {
     });
   });
 
-  it.each(["disabled", "other-library", "cached"])(
+  it.each(["disabled", "other-library", "cached", "ordinary-live-photo"])(
     "keeps the normal export path without launching PhotoKit (%s)",
     (scenario) => {
       expect(run(scenario)).toMatchObject({
