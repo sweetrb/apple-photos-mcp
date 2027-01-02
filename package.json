@@ -1,6 +1,6 @@
 {
   "name": "apple-photos-mcp",
-  "version": "2.2.10",
+  "version": "2.2.11",
   "packageManager": "pnpm@11.9.0",
   "description": "MCP server for Apple Photos - query, search, export, and inspect the macOS Photos library via Claude and other AI assistants, plus opt-in album/metadata write tools (read-only by default)",
   "type": "module",
@@ -12,6 +12,9 @@
     "build",
     "src/utils/photos_reader.py",
     "scripts/setup.sh",
+    "scripts/setup-photokit.sh",
+    "scripts/photokit/PhotoKitExport.swift",
+    "scripts/photokit/PhotoKitWorkspace.swift",
     "requirements.txt",
     "docs",
     "README.md",

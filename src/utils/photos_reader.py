@@ -39,17 +39,23 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import json
 import math
 import os
+import plistlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import tempfile
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 
@@ -353,6 +359,78 @@ def _automation_status_main(argv: list[str]) -> int:
 
 if __name__ == "__main__" and sys.argv[1:2] == ["automation-status"]:
     sys.exit(_automation_status_main(sys.argv[2:]))
+
+
+def _photokit_enabled() -> bool:
+    return os.environ.get("APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT") == "1"
+
+
+def _photokit_helper() -> Path | None:
+    default = Path.home() / "Applications" / "Apple Photos MCP PhotoKit.app"
+    app = Path(os.environ.get("APPLE_PHOTOS_MCP_PHOTOKIT_APP") or default).expanduser()
+    if not (app / "Contents" / "MacOS" / "PhotoKitExport").is_file():
+        return None
+    try:
+        with (app / "Contents" / "Info.plist").open("rb") as info:
+            bundle = plistlib.load(info)
+        if isinstance(bundle, dict) and (
+            bundle.get("CFBundleIdentifier") == "org.applephotosmcp.photokit-export"
+            and bundle.get("CFBundleExecutable") == "PhotoKitExport"
+            and bundle.get("ApplePhotosMCPPhotoKitProtocol") == 2
+        ):
+            return app.resolve()
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        pass
+    return None
+
+
+@lru_cache(maxsize=1)
+def _photokit_temp_root() -> Path:
+    root = subprocess.check_output(
+        ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True, timeout=2
+    ).strip()
+    if not root or not Path(root).is_absolute():
+        raise RuntimeError("PhotoKit's per-user temporary directory is unavailable")
+    return Path(root).resolve()
+
+
+def _photokit_stage():
+    return tempfile.TemporaryDirectory(prefix="apple-photos-photokit-", dir=_photokit_temp_root())
+
+
+def _call_photokit(app: Path, operation: str, work: Path, args=(), *, timeout: float) -> dict:
+    receipt = work / "result.json"
+    # Launch through LaunchServices so the signed helper owns its Photos grant.
+    process = subprocess.run(
+        ["/usr/bin/open", "-g", "-n", "-W", "-a", str(app), "--args",
+         operation, str(work), *args],
+        capture_output=True, timeout=timeout,
+    )
+    # The helper can exit after writing a timed-out receipt. In either case the
+    # receipt, not LaunchServices' process status, describes the Photos request.
+    if not receipt.is_file() or receipt.is_symlink():
+        raise RuntimeError(f"PhotoKit helper did not respond (launch status {process.returncode})")
+    return json.loads(receipt.read_text())
+
+
+def _photokit_status() -> dict:
+    payload = {"enabled": _photokit_enabled(), "built": False, "authorization": "unknown"}
+    helper = _photokit_helper()
+    if helper:
+        payload["built"] = True
+        try:
+            with _photokit_stage() as work:
+                payload["authorization"] = _call_photokit(
+                    helper, "status", Path(work), timeout=8
+                )["status"]
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+            pass
+    return payload
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["photokit-status"]:
+    print(json.dumps(_photokit_status()))
+    sys.exit(0)
 
 
 try:
@@ -1552,8 +1630,124 @@ def cmd_list_persons(args):
     return {"count": len(items), "persons": items}
 
 
+def _photokit_for_library(db) -> Path | None:
+    helper = _photokit_helper()
+    if not helper:
+        return None
+    from osxphotos.utils import get_system_library_path
+
+    system = get_system_library_path()
+    if system and Path(system).resolve() == Path(db.library_path).resolve():
+        return helper
+    return None
+
+
+def _shared_live_export_ids(db, photos) -> set[str]:
+    shared = {p.uuid for p in photos if p.live_photo and p.shared}
+    unresolved = {p.uuid for p in photos if p.live_photo} - shared
+    if unresolved:
+        # Modern iCloud Shared Album assets can be indexed by UUID without
+        # osxphotos' legacy shared flag. Check actual album membership.
+        shared.update(
+            p.uuid
+            for album in db.album_info_shared
+            for p in album.photos
+            if p.uuid in unresolved
+        )
+    return shared
+
+
+# Leave ten minutes of the MCP export timeout for local exports and the reply.
+_PHOTOKIT_BATCH_SECONDS = 20 * 60
+
+
+def _photokit_resource(app: Path, uuid: str, component: str, work: Path, deadline: float) -> Path:
+    remaining = deadline - monotonic()
+    if remaining < 2:
+        raise RuntimeError("PhotoKit batch deadline reached")
+    # Give LaunchServices time to return the helper's own timeout receipt.
+    request_timeout = min(65.0, remaining - 1)
+    try:
+        reply = _call_photokit(
+            app, "download", work, (uuid, component, "network", str(request_timeout)),
+            timeout=min(75.0, remaining),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("PhotoKit timed out") from exc
+    status = reply["status"]
+    errors = reply.get("errors", {})
+    if status not in ("authorized", "limited"):
+        raise RuntimeError(errors.get("request") or f"PhotoKit access is {status}; run doctor")
+    name = reply.get("files", {}).get(component)
+    if name and Path(name).name == name:
+        file = work / name
+        if file.is_file() and not file.is_symlink() and file.stat().st_size:
+            return file
+    raise RuntimeError(errors.get(component) or errors.get("request") or "PhotoKit returned no file")
+
+
+def _publish_live_component(source: Path, target: Path, overwrite: bool) -> None:
+    # Stage on the destination volume so publishing does not expose an
+    # incomplete copy. link() refuses to replace an existing destination.
+    with tempfile.TemporaryDirectory(prefix=".apple-photos-export-", dir=target.parent) as work:
+        pending = Path(work) / target.name
+        shutil.copy2(source, pending)
+        if overwrite:
+            os.replace(pending, target)
+            return
+        try:
+            os.link(pending, target)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM):
+                raise
+            # External volumes such as exFAT can lack hard-link support.
+            with pending.open("rb") as source_file, target.open("xb") as output:
+                try:
+                    shutil.copyfileobj(source_file, output)
+                except OSError:
+                    target.unlink()
+                    raise
+
+
+_EXPORT_EXISTS = "already exists at destination (pass overwrite=true to replace)"
+
+
+def _export_shared_live(p, dest: Path, app: Path, overwrite: bool, deadline: float):
+    """Export a missing pair or resume an opt-in export after a collision."""
+    original = Path(p.original_filename or p.uuid).name
+    stem = Path(original).stem
+    paths, missing = [], []
+
+    for component, local in (("still", p.path), ("motion", p.path_live_photo)):
+        try:
+            with (nullcontext() if local else _photokit_stage()) as work:
+                source = (
+                    Path(local) if local
+                    else _photokit_resource(app, p.uuid, component, Path(work), deadline)
+                )
+                suffix = source.suffix.lower()
+                if component == "still" and suffix in (".jpg", ".jpeg"):
+                    # osxphotos preserves the original JPEG extension when it
+                    # agrees with the bytes. Recognize either JPEG spelling
+                    # when resuming an earlier export.
+                    if Path(original).suffix.lower() in (".jpg", ".jpeg"):
+                        suffix = Path(original).suffix
+                    if not overwrite and any((dest / (stem + ext)).exists() for ext in (".jpg", ".jpeg")):
+                        raise FileExistsError
+                target = dest / (stem + suffix)
+                _publish_live_component(source, target, overwrite)
+                paths.append(str(target))
+        except FileExistsError:
+            continue
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            missing.append(f"{component}: {exc}")
+
+    return paths, missing
+
+
 def cmd_export(args):
     """Export one or more photos to a destination directory."""
+    photokit_deadline = monotonic() + _PHOTOKIT_BATCH_SECONDS
     db = _open_db(args.library)
     matches = db.photos(uuid=args.uuid, intrash=False)
 
@@ -1583,6 +1777,12 @@ def cmd_export(args):
 
     dest = Path(args.dest).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
+    photokit = (
+        _photokit_for_library(db)
+        if _photokit_enabled() and args.live and not args.edited and not args.raw
+        else None
+    )
+    shared_live_ids = _shared_live_export_ids(db, matches) if photokit else set()
 
     def _do_export(p, use_photos_export: bool):
         # increment=False: with overwrite unset, a name collision raises
@@ -1621,7 +1821,28 @@ def cmd_export(args):
             done=i, total=total, current=p.original_filename or p.uuid, uuid=p.uuid
         )
         try:
-            paths = _do_export(p, use_photos_export=False)
+            if photokit and p.uuid in shared_live_ids:
+                paths = None
+                if p.path and p.path_live_photo:
+                    try:
+                        paths = _do_export(p, use_photos_export=False)
+                    except FileExistsError:
+                        # A retry can have a locally cached motion clip and an
+                        # existing still. Fill the gap without asking PhotoKit.
+                        pass
+                if paths is None:
+                    paths, missing = _export_shared_live(
+                        p, dest, photokit, args.overwrite, photokit_deadline
+                    )
+                    exported.extend(paths)
+                    reason = "; ".join(missing)
+                    if reason:
+                        incomplete.append({"uuid": p.uuid, "missing": reason})
+                    if not paths:
+                        skipped.append({"uuid": p.uuid, "error": reason or _EXPORT_EXISTS})
+                    continue
+            else:
+                paths = _do_export(p, use_photos_export=False)
             if not paths:
                 unrecoverable = _unrecoverable_reason(p)
                 if unrecoverable:
@@ -1663,7 +1884,7 @@ def cmd_export(args):
             skipped.append(
                 {
                     "uuid": p.uuid,
-                    "error": "already exists at destination (pass overwrite=true to replace)",
+                    "error": _EXPORT_EXISTS,
                 }
             )
         except Exception as exc:  # noqa: BLE001 - report any export failure

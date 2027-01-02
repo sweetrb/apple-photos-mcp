@@ -207,7 +207,7 @@ export interface ExportResult {
   skippedCount: number;
   exported: string[];
   skipped: { uuid: string; error: string }[];
-  /** Photos that were exported but lack a requested component. */
+  /** Live Photos with an unexported requested component. */
   incomplete?: { uuid: string; missing: string }[];
 }
 
