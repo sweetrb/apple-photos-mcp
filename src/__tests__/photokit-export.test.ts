@@ -41,13 +41,13 @@ with tempfile.TemporaryDirectory() as folder:
         return [str(target)]
 
     first.export = ordinary_export
-    if scenario == "independent-deadlines":
+    if scenario in {"independent-deadlines", "both-fail"}:
         first.path = None
     elif scenario == "cached":
         first.path_live_photo = str(root / "local.mov")
     assets = {first.uuid: first}
     attempts = []
-    if batch_timeout:
+    if batch_timeout or scenario == "budget":
         second_still = root / "second.jpeg"
         second_still.write_bytes(b"second still")
 
@@ -58,22 +58,28 @@ with tempfile.TemporaryDirectory() as folder:
 
         assets[second_uuid] = SimpleNamespace(
             uuid=second_uuid, original_filename="IMG_0002.HEIC",
-            shared=True, live_photo=True, path=str(second_still),
+            shared=True, live_photo=True, path=None if scenario == "budget" else str(second_still),
             path_live_photo=None, export=cached_export,
         )
 
+    clock = [0]
+
     def run(args, **kwargs):
+        clock[0] += kwargs["timeout"] if scenario == "budget" else 0
         assert args[0:4] == ["/usr/bin/open", "-g", "-n", "-W"]
-        component = args[-2]
-        assert args[-1] == "network"
-        assert kwargs["timeout"] == 75
-        assert component == "motion" or scenario == "independent-deadlines"
-        uuid = args[-4]
+        work, uuid, component, network, limit = args[-5:]
+        assert network == "network"
+        if scenario == "budget":
+            assert kwargs["timeout"] == 30 and float(limit) == 29
+            attempts.append([uuid, component])
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        assert kwargs["timeout"] == 75 and float(limit) == 65
+        assert component == "motion" or scenario in {"independent-deadlines", "both-fail"}
         assert uuid in assets
         attempts.append([uuid, component])
-        dest_stage = Path(args[-3])
+        dest_stage = Path(work)
         assert not dest_stage.is_relative_to(dest)
-        if scenario == "denied":
+        if scenario in {"denied", "both-fail"}:
             response = {"status": "denied"}
         elif scenario == "independent-deadlines" and component == "still":
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
@@ -85,7 +91,7 @@ with tempfile.TemporaryDirectory() as folder:
         else:
             (dest_stage / "motion.mov").write_bytes(b"downloaded motion")
             response = {"status": "authorized", "files": {"motion": "motion.mov"}}
-        Path(args[-5]).write_text(json.dumps(response))
+        (dest_stage / "result.json").write_text(json.dumps(response))
         return SimpleNamespace(returncode=0)
 
     def export(uuids):
@@ -101,7 +107,12 @@ with tempfile.TemporaryDirectory() as folder:
                 for p in dest.iterdir()}
 
     library = root / ("other" if scenario == "other-library" else "system")
-    db = SimpleNamespace(library_path=library, photos=lambda uuid, **kwargs: [assets[u] for u in uuid])
+    def get_assets(uuid, **filters):
+        if scenario == "budget":
+            clock[0] = bridge["_PHOTOKIT_BATCH_SECONDS"] - 30
+        return [assets[u] for u in uuid]
+
+    db = SimpleNamespace(library_path=library, photos=get_assets)
     env = {
         "APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT": "0" if scenario == "disabled" else "1",
         "FAKE_SYSTEM_LIBRARY": str(root / "system"),
@@ -109,6 +120,8 @@ with tempfile.TemporaryDirectory() as folder:
     with patch.dict(os.environ, env), patch.dict(cmd_export.__globals__, {
         "_open_db": lambda _: db,
         "_photokit_helper": lambda: root / "Helper.app",
+        "_photokit_stage": tempfile.TemporaryDirectory,
+        "monotonic": lambda: clock[0],
     }), patch("subprocess.run", side_effect=run):
         response = export(list(assets))
         if batch_timeout:
@@ -131,6 +144,7 @@ with tempfile.TemporaryDirectory() as folder:
         else:
             print(json.dumps({
                 "exported": response["exported"],
+                "skippedCount": response["skippedCount"],
                 "skipped": response["skipped"],
                 "incomplete": response["incomplete"],
                 "attempts": attempts,
@@ -151,6 +165,7 @@ describe("Shared Album Live Photo export", () => {
   it("requests an uncached companion over PhotoKit and exports the local still", () => {
     expect(run("download")).toEqual({
       exported: ["IMG_0001.jpeg", "IMG_0001.mov"],
+      skippedCount: 0,
       skipped: [],
       incomplete: [],
       attempts: [[firstUuid, "motion"]],
@@ -161,7 +176,8 @@ describe("Shared Album Live Photo export", () => {
   it("exports the missing motion file when a retry encounters an existing still", () => {
     expect(run("collision")).toMatchObject({
       exported: ["IMG_0001.mov"],
-      skipped: [{ uuid: firstUuid, error: expect.stringContaining("already exists") }],
+      skippedCount: 0,
+      skipped: [],
       incomplete: [],
       still: "existing",
     });
@@ -209,8 +225,8 @@ describe("Shared Album Live Photo export", () => {
         retry: {
           exported: ["IMG_0002.mov"],
           exportedCount: 1,
-          skippedCount: 1,
-          skipped: [{ uuid: secondUuid, error: expect.stringContaining("already exists") }],
+          skippedCount: 0,
+          skipped: [],
           incomplete: [],
         },
         attempts,
@@ -219,6 +235,41 @@ describe("Shared Album Live Photo export", () => {
       });
     }
   );
+  it("counts a photo with two failed resources as skipped and incomplete", () => {
+    const result = run("both-fail");
+    const reason = expect.stringMatching(
+      /still: .*PhotoKit access is denied.*motion: .*PhotoKit access is denied/
+    );
+    expect(result).toMatchObject({
+      exported: [],
+      skippedCount: 1,
+      skipped: [{ uuid: firstUuid, error: reason }],
+      incomplete: [{ uuid: firstUuid, missing: reason }],
+    });
+  });
+
+  it("caps the last fetch at the remaining batch budget and reports the remaining assets", () => {
+    expect(run("budget")).toMatchObject({
+      exported: ["IMG_0001.jpeg"],
+      skippedCount: 1,
+      skipped: [
+        {
+          uuid: secondUuid,
+          error: "still: PhotoKit batch deadline reached; motion: PhotoKit batch deadline reached",
+        },
+      ],
+      incomplete: [
+        { uuid: firstUuid, missing: "motion: PhotoKit timed out" },
+        {
+          uuid: secondUuid,
+          missing:
+            "still: PhotoKit batch deadline reached; motion: PhotoKit batch deadline reached",
+        },
+      ],
+      attempts: [[firstUuid, "motion"]],
+    });
+  });
+
   it("gives each missing resource its own deadline", () => {
     expect(run("independent-deadlines")).toMatchObject({
       exported: ["IMG_0001.mov"],

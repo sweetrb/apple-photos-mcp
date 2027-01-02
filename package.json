@@ -14,6 +14,7 @@
     "scripts/setup.sh",
     "scripts/setup-photokit.sh",
     "scripts/photokit/PhotoKitExport.swift",
+    "scripts/photokit/PhotoKitWorkspace.swift",
     "requirements.txt",
     "docs",
     "README.md",

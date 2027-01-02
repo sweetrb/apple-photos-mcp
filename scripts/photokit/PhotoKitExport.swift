@@ -2,11 +2,6 @@ import Foundation
 import Photos
 import UniformTypeIdentifiers
 
-private struct ExportError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 private struct Response: Encodable {
     var status: String
     var files: [String: String] = [:]
@@ -17,12 +12,20 @@ private struct Response: Encodable {
 struct PhotoKitExport {
     static func main() async {
         let args = CommandLine.arguments
-        guard args.count >= 3 else { return }
-        let result = URL(fileURLWithPath: args[2])
+        guard args.count >= 3 else { exit(2) }
         let operation = args[1]
-        // Each download invocation owns exactly one resource and one deadline.
-        DispatchQueue.global().asyncAfter(deadline: .now() + (operation == "authorize" ? 180 : 65)) {
-            try? write(Response(status: "timeout", errors: ["request": "PhotoKit timed out"]), to: result)
+        guard (["authorize", "status"].contains(operation) && args.count == 3)
+            || (operation == "download" && args.count == 7) else { exit(2) }
+        guard let workspace = try? PhotoKitWorkspace(path: args[2]) else { exit(2) }
+
+        var timeout = operation == "authorize" ? 180.0 : 6.0
+        if operation == "download" {
+            guard let limit = Double(args[6]), limit.isFinite, limit > 0, limit <= 65 else { exit(2) }
+            timeout = limit
+        }
+        // The caller can shorten this resource's deadline near the batch limit.
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            try? write(Response(status: "timeout", errors: ["request": "PhotoKit timed out"]), in: workspace)
             exit(1)
         }
 
@@ -33,24 +36,24 @@ struct PhotoKitExport {
         var response = Response(status: label(authorization))
         if operation == "download" && (authorization == .authorized || authorization == .limited) {
             do {
-                guard args.count == 7, let uuid = UUID(uuidString: args[3]) else {
-                    throw ExportError(message: "Expected a Photos asset UUID, destination, components and network flag.")
+                guard let uuid = UUID(uuidString: args[3]) else {
+                    throw ExportError(message: "Expected a Photos asset UUID.")
                 }
-                let directory = URL(fileURLWithPath: args[4], isDirectory: true)
-                let component = args[5]
                 response = try await download(
-                    uuid: uuid, directory: directory, component: component,
-                    networkAllowed: args[6] == "network", status: response.status
+                    uuid: uuid, workspace: workspace, component: args[4],
+                    networkAllowed: args[5] == "network", status: response.status
                 )
             } catch {
                 response.errors["request"] = error.localizedDescription
             }
         }
-        try? write(response, to: result)
+        try? write(response, in: workspace)
     }
 
-    private static func write(_ response: Response, to result: URL) throws {
-        try JSONEncoder().encode(response).write(to: result, options: .atomic)
+    private static func write(_ response: Response, in workspace: PhotoKitWorkspace) throws {
+        let file = try workspace.create("result.json")
+        try file.write(contentsOf: JSONEncoder().encode(response))
+        try file.close()
     }
 
     private static func label(_ status: PHAuthorizationStatus) -> String {
@@ -89,7 +92,7 @@ struct PhotoKitExport {
     }
 
     private static func download(
-        uuid: UUID, directory: URL, component: String, networkAllowed: Bool, status: String
+        uuid: UUID, workspace: PhotoKitWorkspace, component: String, networkAllowed: Bool, status: String
     ) async throws -> Response {
         let type: PHAssetResourceType
         switch component {
@@ -111,13 +114,52 @@ struct PhotoKitExport {
         options.isNetworkAccessAllowed = networkAllowed
         let typeExtension = UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension
         let name = component + "." + (typeExtension ?? (component == "motion" ? "mov" : "jpeg"))
-        let output = directory.appendingPathComponent(name)
-        do {
-            try await PHAssetResourceManager.default().writeData(for: resource, toFile: output, options: options)
-        } catch {
-            let details = error as NSError
-            throw ExportError(message: "\(details.localizedDescription) (\(details.domain) \(details.code))")
+        let output = try workspace.create(name)
+        let writer = ResourceWriter(output)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().requestData(
+                for: resource, options: options, dataReceivedHandler: { writer.append($0) }
+            ) { error in
+                if let failure = writer.finish(error) {
+                    continuation.resume(throwing: failure)
+                } else {
+                    continuation.resume()
+                }
+            }
         }
         return Response(status: status, files: [component: name])
+    }
+}
+
+
+// PhotoKit supplies chunks asynchronously. Write to an already-open,
+// exclusive file instead of giving PhotoKit another path to resolve.
+private final class ResourceWriter: @unchecked Sendable {
+    private let file: FileHandle
+    private let lock = NSLock()
+    private var failure: Error?
+
+    init(_ file: FileHandle) { self.file = file }
+
+    func append(_ data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard failure == nil else { return }
+        do {
+            try file.write(contentsOf: data)
+        } catch {
+            failure = error
+        }
+    }
+
+    func finish(_ requestError: Error?) -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try file.close()
+        } catch {
+            return failure ?? requestError ?? error
+        }
+        return failure ?? requestError
     }
 }

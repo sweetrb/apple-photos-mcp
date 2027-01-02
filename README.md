@@ -565,7 +565,9 @@ Export one or more photos by UUID to a destination directory.
 2. Set `APPLE_PHOTOS_MCP_ENABLE_PHOTOKIT=1` in the server environment and restart the server. Run `doctor` to see the helper's build and Photos authorization status.
 3. Call `export` with `live: true` for an original Live Photo in a Shared Album in the system library, leaving `edited` and `raw` unset. PhotoKit runs headlessly for missing resources, with a separate deadline for each still or video request.
 
-If a resource times out, the result lists the affected UUID and reason in `incomplete`. Retry just that UUID in the same destination with `overwrite` left off to fill in a missing companion alongside an existing exported still.
+The helper writes only into a private per-request temporary directory. The server moves completed exports into the destination. Rerun setup after an upgrade to rebuild the helper when its sources change. Because the rebuilt app is ad-hoc signed again, macOS may ask for Photos access again.
+
+A resource timeout or the 20-minute PhotoKit batch deadline puts the affected UUID and reason in `incomplete`. If no file was written, the UUID also appears in `skipped`. Retry just that UUID in the same destination with `overwrite` left off to fill in a missing companion alongside an existing exported still.
 
 **Progress notifications:** For batch exports, the server emits one MCP progress notification per photo (`progress`/`total` plus a `message` naming the file being exported) when the client's request includes a `progressToken` — so hosts that surface progress can show a live counter instead of a silent multi-minute call. Clients that don't send a token simply get the final result, as before. (Progress requires the persistent sidecar; in the rare one-shot fallback mode the export still works but reports no intermediate progress.)
 
